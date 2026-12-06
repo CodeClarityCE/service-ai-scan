@@ -16,6 +16,8 @@ var ErrStale = errors.New("step message is stale")
 // Store reads and writes a scan's rows.
 type Store interface {
 	Get(ctx context.Context, id uuid.UUID) (*Scan, error)
+	// Exists reports whether the scan row is still there; project and organization delete remove it.
+	Exists(ctx context.Context, id uuid.UUID) (bool, error)
 	Analysis(ctx context.Context, id uuid.UUID) (*Analysis, error)
 	SetSource(ctx context.Context, id uuid.UUID, seq int, commit, sha string, endpoint map[string]any) error
 	// Advance records that step seq finished and stores the next step, or ends the scan when next is nil.
@@ -41,6 +43,10 @@ func (s *DBStore) Get(ctx context.Context, id uuid.UUID) (*Scan, error) {
 		return nil, err
 	}
 	return sc, nil
+}
+
+func (s *DBStore) Exists(ctx context.Context, id uuid.UUID) (bool, error) {
+	return s.DB.NewSelect().Model((*Scan)(nil)).Where("id = ?", id).Exists(ctx)
 }
 
 func (s *DBStore) Analysis(ctx context.Context, id uuid.UUID) (*Analysis, error) {
