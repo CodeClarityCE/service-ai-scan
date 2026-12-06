@@ -16,6 +16,9 @@ var schema = []string{
 	`CREATE TABLE project ("id" uuid PRIMARY KEY, "type" varchar NOT NULL)`,
 	`CREATE TABLE analysis ("id" uuid PRIMARY KEY, "projectId" uuid, "branch" varchar(25) NOT NULL, "commit_hash" varchar(64))`,
 	`CREATE TABLE "ai_scan" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "mode" character varying(20) NOT NULL, "status" character varying(30) NOT NULL, "stage" character varying(30), "step_seq" integer NOT NULL DEFAULT '0', "next_step" jsonb, "stop_requested" boolean NOT NULL DEFAULT false, "endpoint" jsonb, "source_commit" character varying(64), "source_sha256" character(64), "progress" jsonb, "failure_reason" character varying(500), "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "started_on" TIMESTAMP WITH TIME ZONE, "ended_on" TIMESTAMP WITH TIME ZONE, "heartbeat_at" TIMESTAMP WITH TIME ZONE, "organizationId" uuid NOT NULL, "projectId" uuid NOT NULL, "analysisId" uuid, "createdById" uuid, PRIMARY KEY ("id"))`,
+	// Recovery, stop and progress (see api AddAiScanRecovery).
+	`ALTER TABLE "ai_scan" ADD "running_ms" bigint NOT NULL DEFAULT '0', ADD "stop_reason" character varying(200), ADD "step_attempt" integer NOT NULL DEFAULT '0', ADD "requeued_at" TIMESTAMP WITH TIME ZONE, ADD "probe_ms" jsonb NOT NULL DEFAULT '[]', ADD "stoppedById" uuid`,
+	`CREATE TABLE IF NOT EXISTS "ai_scan_checkpoint" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "seq" integer NOT NULL, "kind" character varying(20) NOT NULL, "status" character varying(20) NOT NULL, "view" jsonb NOT NULL, "decision" jsonb, "answered_on" TIMESTAMP WITH TIME ZONE, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "scanId" uuid NOT NULL, "answeredById" uuid, PRIMARY KEY ("id"))`,
 }
 
 func testStore(t *testing.T) *DBStore {

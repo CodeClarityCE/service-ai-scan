@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -52,7 +53,7 @@ func (m *memStore) Advance(_ context.Context, id uuid.UUID, seq int, next *Step,
 		return err
 	}
 	s.StepSeq++
-	s.NextStep, s.Status = next, status
+	s.NextStep, s.Status, s.StepAttempt = next, status, 0
 	return nil
 }
 
@@ -67,7 +68,28 @@ func (m *memStore) Fail(_ context.Context, id uuid.UUID, seq int, reason string)
 	return nil
 }
 
-func (m *memStore) Heartbeat(context.Context, uuid.UUID) error { return nil }
+func (m *memStore) Beat(_ context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil || s.StepAttempt != attempt {
+		return Beat{}, ErrStale
+	}
+	s.RunningMs += elapsed.Milliseconds()
+	return Beat{StopRequested: s.StopRequested, RunningMs: s.RunningMs}, nil
+}
+
+func (m *memStore) RequestStop(_ context.Context, id uuid.UUID, reason string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.scans[id]; s.Status == StatusRunning {
+		s.StopRequested = true
+		if s.StopReason == nil {
+			s.StopReason = &reason
+		}
+	}
+	return nil
+}
 
 func (m *memStore) Admit(_ context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error) {
 	m.mu.Lock()
@@ -93,4 +115,23 @@ func (m *memStore) Admit(_ context.Context, limit int, publish func(Message) err
 		}
 	}
 	return out, nil
+}
+
+func (m *memStore) Claim(_ context.Context, id uuid.UUID, seq int, _ time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return 0, err
+	}
+	s.StepAttempt++
+	return s.StepAttempt, nil
+}
+
+func (m *memStore) Requeue(context.Context, time.Time, func(Message) error) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
+func (m *memStore) SaveProgress(context.Context, uuid.UUID, *time.Duration, PipelineProgress) error {
+	return nil
 }
