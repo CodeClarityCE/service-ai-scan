@@ -155,6 +155,10 @@ func (m *memStore) Requeue(context.Context, time.Time, func(Message) error) ([]u
 	return nil, nil
 }
 
+func (m *memStore) StopAbandoned(context.Context, time.Time, string, func(Message) error) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
 func (m *memStore) SaveProgress(context.Context, uuid.UUID, *time.Duration, PipelineProgress) error {
 	return nil
 }

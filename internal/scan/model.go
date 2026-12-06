@@ -80,6 +80,8 @@ const (
 const (
 	CheckpointWaiting  = "waiting"
 	CheckpointAnswered = "answered"
+	// CheckpointUnanswered closes a checkpoint whose scan ended before anyone answered it.
+	CheckpointUnanswered = "unanswered"
 )
 
 // Checkpoint is a row of ai_scan_checkpoint: a pause where a companion scan waits for a person.

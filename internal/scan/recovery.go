@@ -14,10 +14,15 @@ const (
 	StaleAfter = 10 * time.Minute
 	// MaxRunning caps a scan's running time; waiting at a checkpoint does not count.
 	MaxRunning = 48 * time.Hour
+	// MaxWaiting is how long a scan waits at one checkpoint before it is stopped.
+	MaxWaiting = 30 * 24 * time.Hour
 )
 
 // ReasonTimeCap is the stop reason when a scan reaches MaxRunning.
 const ReasonTimeCap = "Time cap reached: 48 hours of running."
+
+// ReasonNoAnswer is the stop reason when a checkpoint waited MaxWaiting.
+const ReasonNoAnswer = "No answer for 30 days."
 
 var (
 	// errStopRequested ends the current probe; the scan goes on to the stop step.

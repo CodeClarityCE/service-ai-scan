@@ -44,7 +44,7 @@ func (s *DBStore) Commit(ctx context.Context, id uuid.UUID, seq int, st *pipelin
 		if err := checkOne(res, err); err != nil {
 			return err
 		}
-		return s.auditEnd(ctx, tx, id, status)
+		return s.ended(ctx, tx, id, status)
 	})
 }
 
@@ -63,7 +63,10 @@ func (s *DBStore) Wait(ctx context.Context, id uuid.UUID, seq int, st *pipeline.
 		}
 		cp := &Checkpoint{ID: uuid.New(), ScanID: id, Seq: view.Seq, Kind: view.Kind, Status: CheckpointWaiting, View: view, CreatedOn: s.Now()}
 		_, err = tx.NewInsert().Model(cp).ExcludeColumn("decision", "answeredById", "answered_on", "decision_ms", "why_count").Exec(ctx)
-		return err
+		if err != nil {
+			return err
+		}
+		return notifyWaiting(ctx, tx, cp)
 	})
 }
 

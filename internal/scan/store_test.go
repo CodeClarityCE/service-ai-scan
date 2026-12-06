@@ -36,6 +36,9 @@ var schema = []string{
 	`ALTER TABLE "ai_scan_finding" ADD "review_state" character varying(20) NOT NULL DEFAULT 'unreviewed', ADD "review_expires_on" TIMESTAMP WITH TIME ZONE, ADD "is_new" boolean`,
 	// Record retention (see api AddAiScanRecordDeletedAt).
 	`ALTER TABLE "ai_scan" ADD "record_deleted_at" TIMESTAMP WITH TIME ZONE`,
+	// In-app notifications (see api CreateCodeclarityBetaBaseline).
+	`CREATE TABLE "notification" ("id" uuid DEFAULT uuid_generate_v4() NOT NULL PRIMARY KEY, "title" character varying(100) NOT NULL, "description" text NOT NULL, "content" jsonb NOT NULL, "type" character varying NOT NULL, "content_type" character varying NOT NULL)`,
+	`CREATE TABLE "notification_users_user" ("notificationId" uuid NOT NULL REFERENCES notification(id) ON DELETE CASCADE, "userId" uuid NOT NULL, PRIMARY KEY ("notificationId", "userId"))`,
 }
 
 func testStore(t *testing.T) *DBStore {

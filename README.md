@@ -126,6 +126,12 @@ the result. The tests replay every fixture record.
   the `stop` step at once from the API.
 - A scan stops with "Time cap reached: 48 hours of running." once `running_ms` reaches
   48 hours. Waiting at a checkpoint does not count.
+- A checkpoint that starts waiting sends its scan's starter an in-app notification
+  (`ai_scan_checkpoint`), in the same transaction. The API deletes it with the answer;
+  when the scan ends unanswered, its checkpoint becomes `unanswered` and the notification
+  goes too.
+- The heartbeat reaper gives the `stop` step to a scan whose checkpoint has waited 30 days,
+  with the reason "No answer for 30 days."; the API tells the starter when the scan ends.
 - After each step the scan row's `progress` holds the progress line: stage, probes done,
   elapsed, running and driver time, and, once the pipeline reports them, hypotheses
   left, current pass and the estimate (median probe time times the probes left).

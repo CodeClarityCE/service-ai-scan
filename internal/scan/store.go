@@ -36,6 +36,9 @@ type Store interface {
 	// Requeue republishes the step of each running scan whose heartbeat is older than staleBefore,
 	// at most once per staleness window.
 	Requeue(ctx context.Context, staleBefore time.Time, publish func(Message) error) ([]uuid.UUID, error)
+	// StopAbandoned gives the stop step, with reason, to each scan waiting at a checkpoint shown
+	// before waitingBefore, calling publish inside the transaction.
+	StopAbandoned(ctx context.Context, waitingBefore time.Time, reason string, publish func(Message) error) ([]uuid.UUID, error)
 	// Admit starts queued scans while fewer than limit run, calling publish inside the transaction.
 	Admit(ctx context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error)
 	PipelineStore
@@ -104,7 +107,7 @@ func (s *DBStore) advance(ctx context.Context, tx bun.Tx, id uuid.UUID, seq int,
 	if err := checkOne(res, err); err != nil {
 		return err
 	}
-	return s.auditEnd(ctx, tx, id, status)
+	return s.ended(ctx, tx, id, status)
 }
 
 func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string) error {
@@ -119,7 +122,7 @@ func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string
 		if err := checkOne(res, err); err != nil {
 			return err
 		}
-		return s.auditEnd(ctx, tx, id, StatusFailed)
+		return s.ended(ctx, tx, id, StatusFailed)
 	})
 }
 
