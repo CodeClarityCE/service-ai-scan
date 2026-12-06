@@ -1,0 +1,288 @@
+package scan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CodeClarityCE/service-ai-scan/internal/fixture"
+	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
+	"github.com/CodeClarityCE/service-ai-scan/internal/record"
+)
+
+// state reads the pipeline state the scan row holds.
+func (h *harness) state(t *testing.T) *pipeline.State {
+	t.Helper()
+	st, err := loadState(h.store.scans[h.scan])
+	if err != nil || st == nil {
+		t.Fatalf("no pipeline state: %v", err)
+	}
+	return st
+}
+
+// checkpoints lists the scan's checkpoints in order.
+func (h *harness) checkpoints() []*Checkpoint {
+	out := make([]*Checkpoint, 0, len(h.store.checkpoints))
+	for i := 1; i <= len(h.store.checkpoints); i++ {
+		for _, cp := range h.store.checkpoints {
+			if cp.Seq == i {
+				out = append(out, cp)
+			}
+		}
+	}
+	return out
+}
+
+func item(v pipeline.View, id string) pipeline.Item {
+	for _, it := range v.Items {
+		if it.ID == id {
+			return it
+		}
+	}
+	return pipeline.Item{}
+}
+
+func TestCompanionScanOfTheFixtureApp(t *testing.T) {
+	h := newFixtureHarness(t)
+	h.drain(t)
+	sc := h.store.scans[h.scan]
+	if sc.Status != StatusFinished {
+		t.Fatalf("scan ended %s (%v)", sc.Status, sc.FailureReason)
+	}
+	st := h.state(t)
+	cps := h.checkpoints()
+	var kinds []string
+	for _, cp := range cps {
+		kinds = append(kinds, cp.Kind)
+	}
+	want := "recon triage iteration iteration iteration iteration iteration iteration iteration iteration iteration findings"
+	if strings.Join(kinds, " ") != want {
+		t.Fatalf("checkpoints %v", kinds)
+	}
+
+	// Recon: the retry put the listener in an edge slice, and the uncovered job was suggested and added.
+	recon := cps[0].View
+	if s := st.Slices[0]; s.Kind != "edge" || s.Title != "HTTP server and middleware" || s.SummaryFallback {
+		t.Fatalf("first slice %+v", s)
+	}
+	gap := item(recon, "C1")
+	if gap.Suggestion == nil || gap.Suggestion.Action != "add" || gap.EntryPoints != "src/lib/jobs.ts" {
+		t.Fatalf("coverage gap %+v", gap)
+	}
+	if s := st.Slices[4]; s.Title != fixture.JobsTitle || s.Source != "user" || !contains(st.Triaged, s.Key) {
+		t.Fatalf("added slice %+v", s)
+	}
+
+	// Triage: every catalog focus on the edge slice, the model overlap suggested for rejection.
+	edge := 0
+	for _, hy := range st.Hypotheses {
+		if hy.Slice == "S1" {
+			edge++
+		}
+	}
+	if edge != len(pipeline.Catalog) {
+		t.Fatalf("edge slice got %d hypotheses, want one per focus", edge)
+	}
+	admin := item(cps[1].View, "H11")
+	if admin.Suggestion == nil || admin.Suggestion.Action != "reject" || strings.Join(admin.Overlap, ",") != "~ H1" {
+		t.Fatalf("admin hypothesis %+v", admin)
+	}
+	files := item(cps[1].View, "H10")
+	if len([]rune(files.Summary)) != pipeline.SummaryMaxChars || !strings.HasSuffix(files.Summary, "...") {
+		t.Fatalf("a summary still too long after the retry is cut: %q", files.Summary)
+	}
+
+	// Iteration: the pick took the edge slice's best first; the person stopped after one pass each.
+	if first := cps[2].View; first.Hypothesis != "H1" || first.Pass != 1 || item(first, "H1").Suggestion.Action != "continue" {
+		t.Fatalf("first iteration checkpoint %+v", first)
+	}
+
+	// Findings: stable ids, a rule merge, and suggestions from the verifier and the citation check.
+	findings := cps[len(cps)-1].View
+	var ids []string
+	for _, it := range findings.Items {
+		ids = append(ids, it.ID)
+	}
+	if strings.Join(ids, " ") != "F1 F2 F3 F4 F6" {
+		t.Fatalf("listed findings %v", ids)
+	}
+	if f4 := item(findings, "F4"); strings.Join(f4.Also, ",") != "F5" || f4.Location != "src/routes/files.ts:10" {
+		t.Fatalf("F4 %+v", f4)
+	}
+	suggest := map[string]string{}
+	for _, it := range findings.Items {
+		if it.Suggestion != nil {
+			suggest[it.ID] = it.Suggestion.Action
+		}
+	}
+	if s, _ := json.Marshal(suggest); string(s) != `{"F1":"accept","F2":"accept","F4":"accept","F6":"reject"}` {
+		t.Fatalf("suggestions %s", s)
+	}
+	if f3 := item(findings, "F3"); f3.Why == nil || len(f3.Why.CitationFlags) != 1 || f3.Why.CitationFlags[0].Flag != "quote-mismatch" {
+		t.Fatalf("F3 citation flags %+v", f3.Why)
+	}
+	if f6 := item(findings, "F6"); f6.Verdict != "refuted" {
+		t.Fatalf("F6 verdict %q", f6.Verdict)
+	}
+
+	// The record holds every answer with its marks, and its chain verifies.
+	rec, err := record.Read(filepath.Join(h.runner.recordDir(sc)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered, retries := 0, 0
+	for _, e := range rec.Events {
+		switch e.Type {
+		case "checkpoint.answered":
+			answered++
+		case "probe.retry":
+			retries++
+		}
+	}
+	if answered != len(cps) || retries != 3 {
+		t.Fatalf("record has %d answers and %d retries", answered, retries)
+	}
+	if !strings.Contains(string(rec.Events[len(rec.Events)-1].Data), `"findings":5`) {
+		t.Fatalf("last event %s %s", rec.Events[len(rec.Events)-1].Type, rec.Events[len(rec.Events)-1].Data)
+	}
+}
+
+func contains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+// answerLikeTheAPI stores a decision and queues the apply step with the API's statements.
+func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pipeline.Decision) bool {
+	t.Helper()
+	var cp Checkpoint
+	err := d.db.DB.NewSelect().Model(&cp).Where(`"scanId" = ? AND status = 'waiting'`, d.scan).Scan(context.Background())
+	if err != nil {
+		return false
+	}
+	dec, _ := json.Marshal(decide(cp.View))
+	d.exec(t, `UPDATE ai_scan_checkpoint SET status = 'answered', decision = ?, answered_on = ?, decision_ms = 2000, why_count = 0
+		WHERE id = ? AND status = 'waiting'`, string(dec), d.clock.Now(), cp.ID)
+	var seq int
+	err = d.db.DB.NewRaw(`UPDATE ai_scan SET status = 'running', step_seq = step_seq + 1, next_step = ?, stage = 'apply',
+		heartbeat_at = ?, step_attempt = 0 WHERE id = ? AND status = 'waiting_for_user' RETURNING step_seq`,
+		fmt.Sprintf(`{"kind":"apply","checkpointId":"%s"}`, cp.ID), d.clock.Now(), d.scan).Scan(context.Background(), &seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.queue = append(d.queue, Message{ScanID: d.scan, Seq: seq})
+	return true
+}
+
+func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
+	d := newDBHarness(t, func(_ *dbHarness, req model.Request, i int) ([]model.Block, string) { return fixture.Script(req, i) })
+	fx := newFixtureHarness(t)
+	d.runner.DownloadPath, d.runner.Tools = fx.runner.DownloadPath, fixture.Tools{Next: d.runner.Tools}
+	// The fixture checkout sits under the memory harness's scan; point this scan at it.
+	mem := fx.store.scans[fx.scan]
+	d.exec(t, `INSERT INTO project (id, type) VALUES (?, 'GITHUB')`, mem.ProjectID)
+	d.exec(t, `UPDATE ai_scan SET "organizationId" = ?, "projectId" = ? WHERE id = ?`, mem.OrganizationID, mem.ProjectID, d.scan)
+	d.exec(t, `UPDATE analysis SET "projectId" = ? WHERE id = (SELECT "analysisId" FROM ai_scan WHERE id = ?)`, mem.ProjectID, d.scan)
+	driver := &fixture.Driver{}
+	d.admit(t)
+	for {
+		d.run(t)
+		if !d.answerLikeTheAPI(t, driver.Decide) {
+			break
+		}
+	}
+	if sc := d.get(t); sc.Status != StatusFinished {
+		t.Fatalf("scan ended %s (%v)", sc.Status, sc.FailureReason)
+	}
+	count := func(q string) int {
+		var n int
+		if err := d.db.DB.NewRaw(q, d.scan).Scan(context.Background(), &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM ai_scan_slice WHERE "scanId" = ? AND kept`); n != 5 {
+		t.Fatalf("%d kept slices", n)
+	}
+	if n := count(`SELECT count(*) FROM ai_scan_hypothesis WHERE "scanId" = ? AND status = 'rejected'`); n != 1 {
+		t.Fatalf("%d rejected hypotheses", n)
+	}
+	var merged string
+	if err := d.db.DB.NewRaw(`SELECT f.key FROM ai_scan_finding f JOIN ai_scan_finding m ON m.id = f."mergedIntoId" WHERE f."scanId" = ? AND m.key = 'F4'`, d.scan).Scan(context.Background(), &merged); err != nil || merged != "F5" {
+		t.Fatalf("F5 merged into F4: %q %v", merged, err)
+	}
+	if n := count(`SELECT count(*) FROM ai_scan_finding WHERE "scanId" = ? AND verdict = 'confirmed' AND detail->>'review' = 'accepted'`); n != 4 {
+		t.Fatalf("%d confirmed and accepted findings", n)
+	}
+	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 12 {
+		t.Fatalf("%d answered checkpoints", n)
+	}
+}
+
+func TestStopMidIterationMergesAndChecksTheFindingsSoFar(t *testing.T) {
+	h := newFixtureHarness(t)
+	h.fake.Replies = func(req model.Request, i int) ([]model.Block, string) {
+		if strings.Contains(req.Messages[0].Content[0].Text, "Attack focus: path-traversal\n") {
+			_ = h.store.RequestStop(context.Background(), h.scan, "Stopped by a user.")
+		}
+		return fixture.Script(req, i)
+	}
+	h.drain(t)
+	sc := h.store.scans[h.scan]
+	if sc.Status != StatusStopped {
+		t.Fatalf("scan ended %s", sc.Status)
+	}
+	st := h.state(t)
+	var keys []string
+	for _, f := range st.Findings {
+		if !f.Checked || f.Verdict == nil {
+			t.Fatalf("%s was not wrapped up: %+v", f.Key, f)
+		}
+		keys = append(keys, f.Key)
+	}
+	// The cut pass's findings are dropped with it; earlier ones are kept, checked and merged.
+	if strings.Join(keys, " ") != "F1 F2 F3" || !st.Merged {
+		t.Fatalf("findings %v, merged %v", keys, st.Merged)
+	}
+	rec, err := record.Read(h.runner.recordDir(sc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tail []string
+	for _, e := range rec.Events[len(rec.Events)-8:] {
+		tail = append(tail, e.Type)
+	}
+	if got := strings.Join(tail, " "); !strings.HasSuffix(got, "citation.check scan.stopped") || strings.Contains(got, "verifier") {
+		t.Fatalf("record ends %s", got)
+	}
+}
+
+func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
+	h := newFixtureHarness(t)
+	answers, decide := 0, h.decide
+	h.decide = func(v pipeline.View) pipeline.Decision {
+		answers++
+		if answers == 2 {
+			h.decide = nil
+		}
+		return decide(v)
+	}
+	h.drain(t)
+	// Waiting before the first pass: ten hypotheses picked, none passed yet.
+	pp, err := PipelineCounts(context.Background(), h.store.scans[h.scan])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprintf("%d %d %d %d", *pp.HypothesesLeft, *pp.CurrentPass, *pp.MaxPasses, *pp.ProbesLeft)
+	if got != "10 1 12 121" {
+		t.Fatalf("counts %s", got)
+	}
+}

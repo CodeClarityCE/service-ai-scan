@@ -1,0 +1,117 @@
+package fixture
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
+	"github.com/CodeClarityCE/service-ai-scan/internal/record"
+	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
+	"github.com/sirupsen/logrus"
+)
+
+// Records lists the committed fixture records, by folder name under testdata/records.
+var Records = []string{"companion"}
+
+// local calls the tools server in process, without a socket.
+type local struct{ srv *tools.Server }
+
+func (l local) Call(ctx context.Context, tool string, input json.RawMessage) tools.Response {
+	return l.srv.Call(ctx, tools.Request{Tool: tool, Input: input, MaxBytes: 64 << 10})
+}
+
+// clock moves one second per reading, so a regenerated record is byte for byte the same.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(time.Second)
+	return c.t
+}
+
+// treeSHA256 hashes every file's path and bytes, in path order.
+func treeSHA256(root string) (string, error) {
+	var paths []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			paths = append(paths, p)
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, p := range paths {
+		rel, _ := filepath.Rel(root, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(b))
+		_, _ = h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// Regenerate writes the fixture record name into recordsDir, scanning the fixture app in appDir.
+func Regenerate(ctx context.Context, appDir, recordsDir, name string) error {
+	if name != "companion" {
+		return fmt.Errorf("unknown fixture record %q", name)
+	}
+	tree, err := treeSHA256(appDir)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(recordsDir, name)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	fake := &model.Fake{Replies: Script}
+	clk := &clock{t: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	header := map[string]any{
+		"scanId": "00000000-0000-4000-8000-000000000529", "mode": "companion",
+		"sourceState": map[string]any{"fixture": "testdata/fixture-app", "treeSha256": tree},
+		"endpoint":    fake.Settings(), "prompts": pipeline.DefaultPrompts().Hashes(),
+		"configuration": pipeline.Configuration(),
+	}
+	w, err := record.Create(dir, header, clk.now)
+	if err != nil {
+		return err
+	}
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	e := &pipeline.Engine{
+		Endpoint: fake, Tools: Tools{Next: local{&tools.Server{Root: appDir}}},
+		Record: writer{w}, Now: clk.now, Log: log,
+	}
+	d := &Driver{}
+	n := 0
+	return pipeline.Drive(ctx, e, &pipeline.State{}, "companion", func(v pipeline.View) (pipeline.Answer, error) {
+		n++
+		return pipeline.Answer{CheckpointID: fmt.Sprintf("fixture-checkpoint-%d", n), Decision: d.Decide(v), DecidedBy: "fixture-driver", DecisionMs: 1000}, nil
+	})
+}
+
+type writer struct{ w *record.Writer }
+
+func (w writer) Append(t string, data any) error {
+	_, err := w.w.Append(t, data)
+	return err
+}

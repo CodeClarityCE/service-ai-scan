@@ -72,6 +72,7 @@ ARG PLUGINNAME
 ARG USERNAME
 RUN go install github.com/air-verse/air@v1.64.5
 COPY --from=tools /opt/ai-scan /opt/ai-scan
+COPY --from=plugin-build /codeclarity/${KIND}/${PLUGINNAME}/rules/edge.yaml /opt/ai-scan/edge-rules/edge.yaml
 COPY --from=plugin-build /codeclarity/${KIND}/${PLUGINNAME}/service-ai-scan /usr/local/bin/service-ai-scan
 RUN useradd -m -u 1000 ${USERNAME} && \
     mkdir -p /records /scratch /run/ai-scan-tools && \
@@ -86,6 +87,7 @@ ARG USERNAME
 ARG PLUGINNAME
 COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=tools /opt/ai-scan /opt/ai-scan
+COPY --from=plugin-build /codeclarity/${KIND}/${PLUGINNAME}/rules/edge.yaml /opt/ai-scan/edge-rules/edge.yaml
 RUN useradd -m -u 1000 ${USERNAME} && \
     mkdir -p /records /scratch /run/ai-scan-tools && \
     chown ${USERNAME}:${USERNAME} /records /scratch /run/ai-scan-tools

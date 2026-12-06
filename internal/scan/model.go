@@ -2,7 +2,10 @@
 package scan
 
 import (
+	"encoding/json"
 	"time"
+
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
@@ -55,21 +58,45 @@ type Scan struct {
 	// ProbeMs holds how long each model-driven step took, for the progress estimate.
 	ProbeMs  []int64   `bun:"probe_ms,type:jsonb"`
 	Progress *Progress `bun:"progress,type:jsonb"`
+	// Pipeline is the pipeline's state between steps (pipeline.State as JSON).
+	Pipeline json.RawMessage `bun:"pipeline,type:jsonb,nullzero"`
 }
 
-// Step names the work a step message runs.
-type Step struct {
-	Kind string `json:"kind"`
-}
+// Step names the work a step message runs; the pipeline defines every kind after the snapshot.
+type Step = pipeline.Step
 
-// Step kinds.
+// Step kinds the runner handles itself; the pipeline defines the ones in between.
 const (
+	// StepSnapshot copies the analysis's checkout.
 	StepSnapshot = "snapshot"
-	StepProbe    = "probe"
-	StepFinish   = "finish"
+	StepFinish   = pipeline.StepFinish
 	// StepStop wraps up a stopped scan: merge and citation check on the findings so far.
 	StepStop = "stop"
 )
+
+// Checkpoint statuses.
+const (
+	CheckpointWaiting  = "waiting"
+	CheckpointAnswered = "answered"
+)
+
+// Checkpoint is a row of ai_scan_checkpoint: a pause where a companion scan waits for a person.
+type Checkpoint struct {
+	bun.BaseModel `bun:"table:ai_scan_checkpoint,alias:c"`
+
+	ID         uuid.UUID          `bun:"id,pk,type:uuid"`
+	ScanID     uuid.UUID          `bun:"scanId,type:uuid"`
+	Seq        int                `bun:"seq"`
+	Kind       string             `bun:"kind"`
+	Status     string             `bun:"status"`
+	View       pipeline.View      `bun:"view,type:jsonb"`
+	Decision   *pipeline.Decision `bun:"decision,type:jsonb"`
+	AnsweredBy *uuid.UUID         `bun:"answeredById,type:uuid"`
+	AnsweredOn *time.Time         `bun:"answered_on"`
+	DecisionMs *int64             `bun:"decision_ms"`
+	WhyCount   *int               `bun:"why_count"`
+	CreatedOn  time.Time          `bun:"created_on"`
+}
 
 // Message is the body of an ai_scan_steps message.
 type Message struct {

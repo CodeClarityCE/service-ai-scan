@@ -3,17 +3,21 @@ package scan
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"sync"
 	"time"
 
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/google/uuid"
 )
 
 // memStore is an in-memory Store for runner tests.
 type memStore struct {
-	mu       sync.Mutex
-	scans    map[uuid.UUID]*Scan
-	analyses map[uuid.UUID]*Analysis
+	mu          sync.Mutex
+	scans       map[uuid.UUID]*Scan
+	analyses    map[uuid.UUID]*Analysis
+	checkpoints map[uuid.UUID]*Checkpoint
+	waiting     *Checkpoint
 }
 
 func (m *memStore) Get(_ context.Context, id uuid.UUID) (*Scan, error) {
@@ -153,4 +157,67 @@ func (m *memStore) Requeue(context.Context, time.Time, func(Message) error) ([]u
 
 func (m *memStore) SaveProgress(context.Context, uuid.UUID, *time.Duration, PipelineProgress) error {
 	return nil
+}
+
+func (m *memStore) Commit(_ context.Context, id uuid.UUID, seq int, st *pipeline.State, next *Step, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		s.Pipeline, _ = json.Marshal(st)
+	}
+	s.StepSeq++
+	s.NextStep, s.Status, s.StepAttempt = next, status, 0
+	return nil
+}
+
+func (m *memStore) Wait(_ context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return err
+	}
+	s.Pipeline, _ = json.Marshal(st)
+	s.StepSeq++
+	s.NextStep, s.Status, s.StepAttempt = nil, StatusWaitingForUser, 0
+	if m.checkpoints == nil {
+		m.checkpoints = map[uuid.UUID]*Checkpoint{}
+	}
+	cp := &Checkpoint{ID: uuid.New(), ScanID: id, Seq: view.Seq, Kind: view.Kind, Status: CheckpointWaiting, View: view}
+	m.checkpoints[cp.ID] = cp
+	m.waiting = cp
+	return nil
+}
+
+func (m *memStore) Checkpoint(_ context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp, ok := m.checkpoints[id]
+	if !ok || cp.ScanID != scanID {
+		return nil, sql.ErrNoRows
+	}
+	c := *cp
+	return &c, nil
+}
+
+// answer stores a decision on the waiting checkpoint and queues its apply step, as the API does.
+func (m *memStore) answer(id uuid.UUID, d pipeline.Decision, publish func(Message) error) error {
+	m.mu.Lock()
+	cp := m.waiting
+	s := m.scans[id]
+	if cp == nil || cp.Status != CheckpointWaiting || s.Status != StatusWaitingForUser {
+		m.mu.Unlock()
+		return ErrStale
+	}
+	ms, why := int64(1500), 1
+	cp.Status, cp.Decision, cp.DecisionMs, cp.WhyCount = CheckpointAnswered, &d, &ms, &why
+	s.Status, s.StepSeq, s.NextStep = StatusRunning, s.StepSeq+1, &Step{Kind: pipeline.StepApply, CheckpointID: cp.ID.String()}
+	m.waiting = nil
+	seq := s.StepSeq
+	m.mu.Unlock()
+	return publish(Message{ScanID: id, Seq: seq})
 }

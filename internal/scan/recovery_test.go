@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/record"
 	"github.com/sirupsen/logrus"
 )
@@ -234,10 +235,20 @@ func TestTimeCapIsCheckedBeforeAStepStarts(t *testing.T) {
 	}
 }
 
-// twoTurns lists the root, then ends the probe.
+// twoTurns lists the root, then reports no slices, so recon ends at its checkpoint.
 func twoTurns(_ *dbHarness, req model.Request, _ int) ([]model.Block, string) {
-	return model.ListThenFinish(req, 0)
+	last := req.Messages[len(req.Messages)-1]
+	for _, b := range last.Content {
+		if b.Type == model.BlockToolResult {
+			return []model.Block{{Type: model.BlockToolUse, ID: "r", Name: pipeline.ToolSlices,
+				Input: []byte(`{"slices":[],"inventory":[],"observations":[]}`)}}, model.StopToolUse
+		}
+	}
+	return []model.Block{{Type: model.BlockToolUse, ID: "c", Name: "list_directory", Input: []byte(`{"path":"."}`)}}, model.StopToolUse
 }
+
+// reconStart is what recon records before its probe: the edge scan (refused without Semgrep).
+const reconStart = "tool.call recon.edge-scan "
 
 func (d *dbHarness) reaper() *HeartbeatReaper {
 	return &HeartbeatReaper{Store: d.db, Publish: d.runner.Publish, Log: d.runner.Log, Now: d.clock.Now}
@@ -291,10 +302,11 @@ func TestRestartMidProbeResumesFromTheProbeStart(t *testing.T) {
 	}
 	d.run(t)
 
-	if sc := d.get(t); sc.Status != StatusFinished {
+	if sc := d.get(t); sc.Status != StatusWaitingForUser {
 		t.Fatalf("scan ended %s", sc.Status)
 	}
-	want := "probe.started model.exchange tool.call step.abandoned probe.started model.exchange tool.call model.exchange probe.finished scan.finished"
+	want := reconStart + "probe.started model.exchange tool.call step.abandoned " +
+		reconStart + "probe.started model.exchange tool.call model.exchange probe.finished recon.coverage checkpoint.waiting"
 	if got := strings.Join(d.events(t), " "); got != want {
 		t.Fatalf("events\n got %s\nwant %s", got, want)
 	}
@@ -319,7 +331,7 @@ func TestDuplicateMessageIsDroppedWhileTheStepIsAlive(t *testing.T) {
 	if n := len(d.fake.Requests()); n != 2 {
 		t.Fatalf("got %d model turns; the duplicate must not run the probe again", n)
 	}
-	if sc := d.get(t); sc.Status != StatusFinished {
+	if sc := d.get(t); sc.Status != StatusWaitingForUser {
 		t.Fatalf("scan ended %s", sc.Status)
 	}
 }
@@ -344,7 +356,7 @@ func TestWorkerWhoseStepWasTakenOverWritesNothingMore(t *testing.T) {
 	if sc.Status != StatusRunning || sc.StepSeq != before || len(d.fake.Requests()) != 2 {
 		t.Fatalf("scan %s at seq %d after %d turns", sc.Status, sc.StepSeq, len(d.fake.Requests()))
 	}
-	if got := strings.Join(d.events(t), " "); got != "probe.started model.exchange tool.call" {
+	if got := strings.Join(d.events(t), " "); got != reconStart+"probe.started model.exchange tool.call" {
 		t.Fatalf("the superseded worker kept writing: %s", got)
 	}
 }
@@ -387,7 +399,7 @@ func TestProgressIsKeptOnTheScanRowAfterEachStep(t *testing.T) {
 		t.Fatal("no progress on the scan row")
 	}
 	want := Progress{
-		Stage: StepFinish, ProbesDone: 3, ElapsedMs: 4000, RunningMs: 4000, DriverMs: 3_600_000,
+		Stage: "checkpoint:recon", ProbesDone: 3, ElapsedMs: 4000, RunningMs: 4000, DriverMs: 3_600_000,
 		HypothesesLeft: ints(3), CurrentPass: ints(1), MaxPasses: ints(3), EstimateMs: int64p(3000 * 5),
 	}
 	if got, exp := progressString(*p), progressString(want); got != exp {

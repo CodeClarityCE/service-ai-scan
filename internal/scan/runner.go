@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/record"
 	"github.com/CodeClarityCE/service-ai-scan/internal/source"
 	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
@@ -37,10 +38,6 @@ type Runner struct {
 	Now          func() time.Time
 	// Header holds what every record pins besides the scan itself: service version, tool pins, configuration.
 	Header map[string]any
-	// MaxToolTurns caps the model turns of one probe.
-	MaxToolTurns int
-	// ToolResultMaxBytes caps each tool result.
-	ToolResultMaxBytes int
 	// PipelineProgress reports what only the pipeline knows for the progress line; nil leaves it out.
 	PipelineProgress func(ctx context.Context, sc *Scan) (PipelineProgress, error)
 	// WrapUp runs in the stop step on the findings so far; nil does nothing.
@@ -151,13 +148,14 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	log = log.WithField("step", kind)
 	ctx = withStep(ctx, run)
 	log.Info("step started")
-	next, status, err := r.run(ctx, sc, kind, log)
+	out, st, err := r.run(ctx, sc, kind, log)
 	switch {
 	case errors.Is(err, errSuperseded), errors.Is(err, ErrScanGone):
 		log.Info("step taken over or scan deleted; this worker stops")
 		return nil
 	case errors.Is(err, errStopRequested):
-		next, status = &Step{Kind: StepStop}, StatusRunning
+		// The step's partial state is dropped; the stop step wraps up the state as last saved.
+		out, st = pipeline.Outcome{Next: &Step{Kind: StepStop}}, nil
 	case err != nil:
 		return r.fail(ctx, sc, kind, err, log)
 	}
@@ -167,12 +165,26 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		log.Info("step taken over or scan gone; its result is dropped")
 		return nil
 	}
-	if err == nil && next != nil {
+	if err == nil && (out.Next != nil || out.Wait != nil) {
 		if stop, _ := r.shouldStop(ctx, run, b); stop {
-			next, status = &Step{Kind: StepStop}, StatusRunning
+			out = pipeline.Outcome{Next: &Step{Kind: StepStop}}
 		}
 	}
-	if err := r.Store.Advance(ctx, sc.ID, msg.Seq, next, status); err != nil {
+	status := StatusRunning
+	switch {
+	case kind == StepStop:
+		status = StatusStopped
+		err = r.Store.Commit(ctx, sc.ID, msg.Seq, st, nil, status)
+	case out.Wait != nil:
+		status = StatusWaitingForUser
+		err = r.Store.Wait(ctx, sc.ID, msg.Seq, st, *out.Wait)
+	case out.Done:
+		status = StatusFinished
+		err = r.Store.Commit(ctx, sc.ID, msg.Seq, st, nil, status)
+	default:
+		err = r.Store.Commit(ctx, sc.ID, msg.Seq, st, out.Next, status)
+	}
+	if err != nil {
 		if errors.Is(err, ErrStale) {
 			log.Info("scan moved on during the step; its result is dropped")
 			return nil
@@ -187,31 +199,134 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		probe = &took
 	}
 	r.saveProgress(ctx, sc, probe)
-	if next != nil {
+	if out.Next != nil {
 		return r.Publish(Message{ScanID: sc.ID, Seq: msg.Seq + 1})
 	}
 	return nil
 }
 
-func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.FieldLogger) (*Step, string, error) {
+// recorder adapts the scan's guarded record to the pipeline.
+type recorder struct{ w scanRecord }
+
+func (rc recorder) Append(t string, data any) error {
+	_, err := rc.w.Append(t, data)
+	return err
+}
+
+// loadState reads the pipeline state saved on the scan row; nil when there is none yet.
+func loadState(sc *Scan) (*pipeline.State, error) {
+	if len(sc.Pipeline) == 0 || string(sc.Pipeline) == "null" {
+		return nil, nil
+	}
+	st := &pipeline.State{}
+	if err := json.Unmarshal(sc.Pipeline, st); err != nil {
+		return nil, fmt.Errorf("read pipeline state: %w", err)
+	}
+	return st, nil
+}
+
+// engine builds the pipeline engine for one step of a scan.
+func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (*pipeline.Engine, error) {
+	if sc.SourceSHA256 == nil {
+		return nil, errors.New("scan has no source")
+	}
+	if err := source.Unpack(r.archive(sc), *sc.SourceSHA256, r.ScratchDir); err != nil {
+		return nil, err
+	}
+	w, err := r.openRecord(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	return &pipeline.Engine{
+		Endpoint: r.Endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
+		TurnDone: func() error {
+			err := r.turnDone(ctx)
+			if errors.Is(err, errStopRequested) {
+				return fmt.Errorf("%w: %w", pipeline.ErrStopped, err)
+			}
+			return err
+		},
+	}, nil
+}
+
+func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.FieldLogger) (pipeline.Outcome, *pipeline.State, error) {
 	switch kind {
 	case StepSnapshot:
-		return &Step{Kind: StepProbe}, StatusRunning, r.snapshot(ctx, sc, log)
-	case StepProbe:
-		return &Step{Kind: StepFinish}, StatusRunning, r.probe(ctx, sc, log)
-	case StepFinish:
-		return nil, StatusFinished, r.finish(ctx, sc)
+		if err := r.snapshot(ctx, sc, log); err != nil {
+			return pipeline.Outcome{}, nil, err
+		}
+		st := &pipeline.State{}
+		first := pipeline.Start(st, sc.Mode)
+		return pipeline.Outcome{Next: &first}, st, nil
 	case StepStop:
-		return nil, StatusStopped, r.stop(ctx, sc, log)
+		st, err := loadState(sc)
+		if err != nil {
+			return pipeline.Outcome{}, nil, err
+		}
+		if st != nil && sc.SourceSHA256 != nil {
+			e, err := r.engine(ctx, sc, log)
+			if err != nil {
+				return pipeline.Outcome{}, nil, err
+			}
+			if err := e.WrapUp(ctx, st); err != nil {
+				return pipeline.Outcome{}, nil, err
+			}
+		}
+		// stop also runs the optional Runner.WrapUp hook.
+		return pipeline.Outcome{Done: true}, st, r.stop(ctx, sc, log)
 	}
-	return nil, "", fmt.Errorf("unknown step kind %q", kind)
+	st, err := loadState(sc)
+	if err != nil {
+		return pipeline.Outcome{}, nil, err
+	}
+	if st == nil {
+		return pipeline.Outcome{}, nil, errors.New("scan has no pipeline state")
+	}
+	var answer *pipeline.Answer
+	if sc.NextStep.Kind == pipeline.StepApply {
+		if answer, err = r.answer(ctx, sc.ID, *sc.NextStep); err != nil {
+			return pipeline.Outcome{}, nil, err
+		}
+	}
+	e, err := r.engine(ctx, sc, log)
+	if err != nil {
+		return pipeline.Outcome{}, nil, err
+	}
+	out, err := e.Run(ctx, st, *sc.NextStep, answer)
+	return out, st, err
+}
+
+// answer loads the checkpoint answer an apply step applies.
+func (r *Runner) answer(ctx context.Context, scanID uuid.UUID, step Step) (*pipeline.Answer, error) {
+	id, err := uuid.Parse(step.CheckpointID)
+	if err != nil {
+		return nil, errNoCheckpoint
+	}
+	cp, err := r.Store.Checkpoint(ctx, scanID, id)
+	if err != nil || cp.Status != CheckpointAnswered || cp.Decision == nil {
+		return nil, errNoCheckpoint
+	}
+	a := &pipeline.Answer{CheckpointID: cp.ID.String(), View: cp.View, Decision: *cp.Decision}
+	if cp.AnsweredBy != nil {
+		a.DecidedBy = cp.AnsweredBy.String()
+	}
+	if cp.DecisionMs != nil {
+		a.DecisionMs = *cp.DecisionMs
+	}
+	if cp.WhyCount != nil {
+		a.WhyCount = *cp.WhyCount
+	}
+	return a, nil
 }
 
 func (r *Runner) fail(ctx context.Context, sc *Scan, kind string, cause error, log logrus.FieldLogger) error {
 	reason := "The scan failed during the " + kind + " step."
 	var u errUser
+	var pu pipeline.UserError
 	if errors.As(cause, &u) {
 		reason = u.msg
+	} else if errors.As(cause, &pu) {
+		reason = pu.Msg
 	}
 	if err := r.alive(ctx, sc.ID); errors.Is(err, ErrScanGone) {
 		log.Info("scan was deleted during the step; it ends here")
@@ -298,95 +413,6 @@ func fileSize(path string) int64 {
 	return st.Size()
 }
 
-const probeSystem = "You are auditing a project for security flaws. Use the tools to read its code."
-const probeTask = "List the project's top-level folder and say what kind of project it is."
-
-func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) error {
-	if sc.SourceSHA256 == nil {
-		return errors.New("scan has no source")
-	}
-	if err := source.Unpack(r.archive(sc), *sc.SourceSHA256, r.ScratchDir); err != nil {
-		return err
-	}
-	w, err := r.openRecord(ctx, sc)
-	if err != nil {
-		return err
-	}
-	var toolDefs []model.Tool
-	for _, d := range tools.Definitions() {
-		toolDefs = append(toolDefs, model.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema})
-	}
-	req := model.Request{
-		System:   probeSystem,
-		Messages: []model.Message{{Role: "user", Content: []model.Block{{Type: model.BlockText, Text: probeTask}}}},
-		Tools:    toolDefs,
-	}
-	if _, err := w.Append("probe.started", map[string]any{"step": StepProbe, "seq": sc.StepSeq}); err != nil {
-		return err
-	}
-	for turn := 1; ; turn++ {
-		if turn > r.MaxToolTurns {
-			_, err := w.Append("probe.finished", map[string]any{"outcome": "turn-limit", "turns": turn - 1})
-			return err
-		}
-		ex, err := r.Endpoint.Send(ctx, req)
-		if err != nil {
-			return err
-		}
-		beatErr := r.turnDone(ctx)
-		if errors.Is(beatErr, errSuperseded) {
-			return beatErr
-		}
-		if _, err := w.Append("model.exchange", map[string]any{"turn": turn, "exchange": ex}); err != nil {
-			return err
-		}
-		if err := r.alive(ctx, sc.ID); err != nil {
-			return err
-		}
-		log.WithFields(logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
-			"input_tokens": ex.Usage.InputTokens, "output_tokens": ex.Usage.OutputTokens}).Info("model turn")
-		if beatErr != nil {
-			if _, err := w.Append("probe.finished", map[string]any{"outcome": "stopped", "turns": turn}); err != nil {
-				return err
-			}
-			return beatErr
-		}
-		if ex.StopReason == model.StopError {
-			return errUser{"The model endpoint answered with an error."}
-		}
-		req.Messages = append(req.Messages, model.Message{Role: "assistant", Content: ex.Content})
-		var results []model.Block
-		for _, b := range ex.Content {
-			if b.Type != model.BlockToolUse {
-				continue
-			}
-			resp := r.Tools.Call(ctx, b.Name, b.Input)
-			if tools.IsUnavailable(resp) {
-				return errUser{"The scan's tools container did not answer."}
-			}
-			if _, err := w.Append("tool.call", map[string]any{"turn": turn, "toolUseId": b.ID, "name": b.Name, "input": b.Input, "result": resp}); err != nil {
-				return err
-			}
-			log.WithFields(logrus.Fields{"tool": b.Name, "outcome": resp.Outcome, "truncated": resp.Truncated}).Info("tool call")
-			if resp.Outcome == tools.OutcomeContainmentFailure {
-				return errUser{"A tool reached past the scan's source; the scan was stopped."}
-			}
-			content, isErr := resp.Content, resp.Outcome != tools.OutcomeOK
-			if isErr {
-				content = resp.Reason
-			} else {
-				content = tools.WrapAsData(b.Name, content)
-			}
-			results = append(results, model.Block{Type: model.BlockToolResult, ToolUseID: b.ID, Content: content, IsError: isErr})
-		}
-		if len(results) == 0 {
-			_, err := w.Append("probe.finished", map[string]any{"outcome": ex.StopReason, "turns": turn})
-			return err
-		}
-		req.Messages = append(req.Messages, model.Message{Role: "user", Content: results})
-	}
-}
-
 // appendIfRecorded adds an event to the scan's record when it has one; a scan stopped before
 // its snapshot has none.
 func (r *Runner) appendIfRecorded(ctx context.Context, sc *Scan, eventType string, data any) error {
@@ -398,14 +424,5 @@ func (r *Runner) appendIfRecorded(ctx context.Context, sc *Scan, eventType strin
 		return err
 	}
 	_, err = w.Append(eventType, data)
-	return err
-}
-
-func (r *Runner) finish(ctx context.Context, sc *Scan) error {
-	w, err := r.openRecord(ctx, sc)
-	if err != nil {
-		return err
-	}
-	_, err = w.Append("scan.finished", map[string]any{"status": StatusFinished})
 	return err
 }

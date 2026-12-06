@@ -19,18 +19,64 @@ removes the folders of scans whose row was deleted with their project or organiz
 
 ## Settings
 
-| Variable                        | Default                         | Meaning                                                     |
-| ------------------------------- | ------------------------------- | ----------------------------------------------------------- |
-| `AI_SCAN_ENDPOINT`              | `fake`                          | `ollama`, or `fake` (scripted, for tests and the dev stack) |
-| `AI_SCAN_OLLAMA_BASE_URL`       |                                 | Ollama URL, for `ollama`                                    |
-| `AI_SCAN_OLLAMA_MODEL`          |                                 | Model tag, for `ollama`; it must set `num_ctx`              |
-| `AI_SCAN_OLLAMA_CONTEXT_LENGTH` | `131072`                        | At least 131072                                             |
-| `AI_SCAN_REPLICAS`              | `1`                             | Scans that run at once; capped by the workers listening     |
-| `AI_SCAN_MAX_TOOL_TURNS`        | `25`                            | Model turns per probe                                       |
-| `AI_SCAN_RECORDS_DIR`           | `/records`                      | Scan records and source archives                            |
-| `AI_SCAN_SCRATCH_DIR`           | `/scratch`                      | This pair's unpacked source                                 |
-| `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock` | The tools socket                                            |
-| `DOWNLOAD_PATH`                 | `/private`                      | Analysis checkouts, mounted read-only                       |
+| Variable                        | Default                             | Meaning                                                     |
+| ------------------------------- | ----------------------------------- | ----------------------------------------------------------- |
+| `AI_SCAN_ENDPOINT`              | `fake`                              | `ollama`, or `fake` (scripted, for tests and the dev stack) |
+| `AI_SCAN_OLLAMA_BASE_URL`       |                                     | Ollama URL, for `ollama`                                    |
+| `AI_SCAN_OLLAMA_MODEL`          |                                     | Model tag, for `ollama`; it must set `num_ctx`              |
+| `AI_SCAN_OLLAMA_CONTEXT_LENGTH` | `131072`                            | At least 131072                                             |
+| `AI_SCAN_REPLICAS`              | `1`                                 | Scans that run at once; capped by the workers listening     |
+| `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                            |
+| `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                 |
+| `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                            |
+| `DOWNLOAD_PATH`                 | `/private`                          | Analysis checkouts, mounted read-only                       |
+| `AI_SCAN_EDGE_RULES`            | `/opt/ai-scan/edge-rules/edge.yaml` | Semgrep rules of the harness's edge scan (tools container)  |
+
+## Companion pipeline
+
+The steps of a companion scan, each one message on `ai_scan_steps`; the pipeline state
+sits in `ai_scan.pipeline` and is copied into the slice, hypothesis and finding rows
+after each step.
+
+1. `recon`: one probe (35 turns) reports slices and an inventory. The harness runs its
+   edge scan (`rules/edge.yaml`) first and asks for an edge slice for every listener
+   file; it keeps at most 30 non-edge slices, adds an edge slice for a listener still
+   uncovered, and lists coverage gaps. Then the recon checkpoint.
+2. `triage`: one probe per kept slice (25 turns) proposes hypotheses from the attack
+   focus catalog, with rule (`=`) and model (`~`) overlaps. The pick (10 at most, best
+   per edge slice first) becomes the triage checkpoint's suggestions.
+3. `pass`: each picked hypothesis is probed 6 to 12 times; findings get `F<n>` ids,
+   and a new one is checked by the verifier (`verify`). An iteration checkpoint follows
+   each pass, with a rule-based suggestion (continue or stop).
+4. `merge` and `citations`: findings at the same place merge, then each citation is
+   checked against the source. The findings checkpoint follows.
+
+Every probe offers only the report tool on its last turn, and reports early once its
+input reaches 96K tokens. A report the model cannot shape is retried once; a summary
+still too long (120 characters, 25 words for a verdict) is cut and marked
+`summaryFallback`. The record holds every model exchange, tool call and answer.
+
+At a checkpoint the scan waits (`waiting_for_user`) with a row in
+`ai_scan_checkpoint`. The API checks and stores the answer, then hands the scan the
+`apply` step:
+
+```sh
+curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/checkpoints/$CHECKPOINT/answer" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"decision":{"kind":"iteration","action":"stop","marks":{"H1":"suggested"}},"decision_ms":4200,"why_count":1}'
+```
+
+## Replay and fixtures
+
+`service-ai-scan replay <record>` runs the pipeline again on a record's model
+responses, tool results and answers, and fails when it produces different events. It
+also fails when a prompt or tool schema changed since the record was made; pass
+`--allow-prompt-drift` to replay anyway. Records with an abandoned step, a stop or a
+failure are refused.
+
+`make fixtures` regenerates `testdata/records/` by scanning `testdata/fixture-app`
+with a scripted model; run it after an intended prompt or pipeline change, and commit
+the result. The tests replay every fixture record.
 
 ## Recovery, stop and caps
 

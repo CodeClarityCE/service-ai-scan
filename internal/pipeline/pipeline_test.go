@@ -1,0 +1,195 @@
+package pipeline
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
+	"github.com/sirupsen/logrus"
+)
+
+// endpoint answers from a function and keeps every request.
+type endpoint struct {
+	reply    func(req model.Request, i int) model.Exchange
+	requests []model.Request
+}
+
+func (e *endpoint) Settings() map[string]any { return map[string]any{"kind": "test"} }
+
+func (e *endpoint) Send(_ context.Context, req model.Request) (model.Exchange, error) {
+	e.requests = append(e.requests, req)
+	return e.reply(req, len(e.requests)-1), nil
+}
+
+// fakeTools answers edge_scan with a fixed listener and every other call with a short text.
+type fakeTools struct{ edge string }
+
+func (f fakeTools) Call(_ context.Context, tool string, _ json.RawMessage) tools.Response {
+	if tool == tools.EdgeScan {
+		return tools.Response{Outcome: tools.OutcomeOK, Content: f.edge}
+	}
+	return tools.Response{Outcome: tools.OutcomeOK, Content: "src/a.ts (lines 1-1 of 1)\n    1| x"}
+}
+
+type events struct{ types []string }
+
+func (e *events) Append(t string, _ any) error { e.types = append(e.types, t); return nil }
+
+func newEngine(ep *endpoint, edge string) (*Engine, *events) {
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+	ev := &events{}
+	return &Engine{Endpoint: ep, Tools: fakeTools{edge: edge}, Record: ev, Log: log, Now: time.Now}, ev
+}
+
+func call(name string, input any) model.Exchange {
+	b, _ := json.Marshal(input)
+	return model.Exchange{Status: 200, StopReason: model.StopToolUse, Content: []model.Block{{Type: model.BlockToolUse, ID: "c", Name: name, Input: b}}}
+}
+
+func handlers(n int) []any {
+	var out []any
+	for i := 1; i <= n; i++ {
+		out = append(out, map[string]any{
+			"kind": "handler", "exposure": "network-login", "title": fmt.Sprintf("Route %d", i),
+			"entryPoints": []string{fmt.Sprintf("src/r%d.ts", i)}, "description": "d", "reason": "r",
+			"summary": "A logged-in user reaches this route", "rank": i,
+		})
+	}
+	return out
+}
+
+func TestReconKeepsThirtyHandlerSlicesAndAddsTheMissingEdgeSlice(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolSlices, map[string]any{"slices": handlers(32), "inventory": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "src/a.ts:3 codeclarity-edge-listener-http")
+	st := &State{}
+	out, err := e.Run(context.Background(), st, Start(st, "companion"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 2 || !strings.Contains(lastText(ep.requests[1]), "listener file src/a.ts is in no edge slice") {
+		t.Fatalf("want one retry naming the listener file, got %d requests", len(ep.requests))
+	}
+	kept := 0
+	for _, s := range st.Slices[:32] {
+		if s.Kept {
+			kept++
+		}
+	}
+	if kept != SliceCeiling || !strings.Contains(st.Slices[31].Why, "past the ceiling of 30") {
+		t.Fatalf("kept %d handler slices; last why %q", kept, st.Slices[31].Why)
+	}
+	edge := st.Slices[32]
+	if edge.Kind != "edge" || edge.Title != "Edge: src/a.ts" || edge.Source != "harness" || !edge.Active() {
+		t.Fatalf("edge slice %+v", edge)
+	}
+	if out.Wait == nil || out.Wait.Kind != CheckpointRecon || len(out.Wait.Items) != 33 {
+		t.Fatalf("outcome %+v", out)
+	}
+}
+
+func lastText(req model.Request) string {
+	var b strings.Builder
+	for _, c := range req.Messages[len(req.Messages)-1].Content {
+		b.WriteString(c.Text)
+	}
+	return b.String()
+}
+
+func TestAProbeReportsOnTheTurnAfterItsInputReaches96KTokens(t *testing.T) {
+	ep := &endpoint{reply: func(req model.Request, i int) model.Exchange {
+		if i == 0 {
+			ex := call("list_directory", map[string]any{"path": "."})
+			ex.Usage.InputTokens = ReportAtInputTokens
+			return ex
+		}
+		return call(ToolSlices, map[string]any{"slices": []any{}, "inventory": []any{}, "observations": []any{}})
+	}}
+	e, ev := newEngine(ep, "no results")
+	st := &State{}
+	if _, err := e.Run(context.Background(), st, Start(st, "companion"), nil); err != nil {
+		t.Fatal(err)
+	}
+	second := ep.requests[1]
+	if len(second.Tools) != 1 || second.Tools[0].Name != ToolSlices || !strings.Contains(lastText(second), "This is your last turn") {
+		t.Fatalf("second turn offered %d tools", len(second.Tools))
+	}
+	if !strings.Contains(strings.Join(ev.types, " "), "probe.last-turn") {
+		t.Fatal("the forced report must be recorded")
+	}
+}
+
+func TestAnUnreadableResponseIsRetriedOnceThenTheProbeIsMalformed(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return model.Exchange{Status: 500, StopReason: model.StopMalformed}
+	}}
+	e, ev := newEngine(ep, "no results")
+	st := &State{}
+	if _, err := e.Run(context.Background(), st, Start(st, "companion"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 2 || !strings.Contains(lastText(ep.requests[1]), "could not be read") {
+		t.Fatalf("got %d requests", len(ep.requests))
+	}
+	if got := strings.Join(ev.types, " "); !strings.Contains(got, "probe.retry model.exchange probe.finished") {
+		t.Fatalf("events %s", got)
+	}
+}
+
+func TestATooLongVerdictSummaryIsCutToTwentyFiveWordsAfterTheRetry(t *testing.T) {
+	long := strings.TrimSpace(strings.Repeat("word ", 30))
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolVerdict, map[string]any{"verdict": "refuted", "summary": long, "reason": "no path", "sourceToSink": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "")
+	st := &State{
+		Findings:   []Finding{{Key: "F1", File: "src/a.ts", StartLine: 1, EndLine: 1, Focus: "xss", Hypothesis: "H1"}},
+		ToVerify:   []string{"F1"},
+		Iteration:  &Iteration{Hypothesis: "H1", Passes: 1, Known: []string{"F1"}},
+		Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1", Focus: "xss"}},
+		Slices:     []Slice{{Key: "S1", Kept: true}},
+	}
+	if _, err := e.Run(context.Background(), st, Step{Kind: StepVerify, Key: "F1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	v := st.Findings[0].Verdict
+	if len(ep.requests) != 2 || !v.Fallback || len(strings.Fields(v.Summary)) != VerdictSummaryWords || !strings.HasSuffix(v.Summary, "...") {
+		t.Fatalf("%d requests, verdict %+v", len(ep.requests), v)
+	}
+}
+
+func TestIterationSuggestsStopWhenNothingNewAndTheHypothesisOverlapsAFinding(t *testing.T) {
+	st := &State{
+		Slices:     []Slice{{Key: "S1", Kept: true}},
+		Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1"}, {Key: "H2", Slice: "S1", Overlap: []Overlap{{With: "H1"}}}},
+		Findings:   []Finding{{Key: "F1", Hypothesis: "H1"}},
+		Iteration:  &Iteration{Hypothesis: "H2", Passes: 1, LastFresh: 0},
+	}
+	v := buildView(st, CheckpointIteration)
+	if s := v.Items[0].Suggestion; s == nil || s.Action != "stop" || !strings.Contains(s.Rule, "overlaps H1") {
+		t.Fatalf("suggestion %+v", s)
+	}
+	st.Iteration.LastFresh = 1
+	if s := buildView(st, CheckpointIteration).Items[0].Suggestion; s.Action != "continue" {
+		t.Fatalf("a pass that found something new suggests %s", s.Action)
+	}
+}
+
+func TestADecisionNamingUnknownItemsIsRefused(t *testing.T) {
+	v := View{Kind: CheckpointTriage, Catalog: Catalog, Slices: []SliceRef{{ID: "S1"}}, Items: []Item{{ID: "H1", Type: "hypothesis"}}}
+	add, _ := json.Marshal([]NewHypothesis{{SliceID: "S9", AttackFocus: "telepathy", Reason: ""}})
+	errs := CheckDecision(v, Decision{Kind: CheckpointTriage, Accept: []string{"H1", "H7"}, Reject: []string{"H1"}, Add: add, Marks: map[string]string{"H1": "guessed"}})
+	want := []string{"unknown hypothesis H7", "hypothesis H1 is both accepted and rejected", "unknown slice S9",
+		"attack focus telepathy is not in the catalog", "an added hypothesis needs a reason", "mark of H1 must be suggested or typed"}
+	if strings.Join(errs, "; ") != strings.Join(want, "; ") {
+		t.Fatalf("errors %v", errs)
+	}
+}
