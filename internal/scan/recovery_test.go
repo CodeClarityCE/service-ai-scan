@@ -310,6 +310,30 @@ func TestRestartMidProbeResumesFromTheProbeStart(t *testing.T) {
 	if got := strings.Join(d.events(t), " "); got != want {
 		t.Fatalf("events\n got %s\nwant %s", got, want)
 	}
+	// The rerun takes a new probe id; the abandoned one stays the cut-off attempt's.
+	if ids := d.probeIDs(t); len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("probe ids %v", ids)
+	}
+}
+
+// probeIDs lists the id of each probe.started event in the record.
+func (d *dbHarness) probeIDs(t *testing.T) []string {
+	t.Helper()
+	rec, err := record.Read(filepath.Join(ScanDir(d.runner.RecordsDir, d.get(t).OrganizationID, d.scan), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, e := range rec.Events {
+		if e.Type == "probe.started" {
+			var p struct {
+				ProbeID string `json:"probeId"`
+			}
+			_ = json.Unmarshal(e.Data, &p)
+			ids = append(ids, p.ProbeID)
+		}
+	}
+	return ids
 }
 
 func TestDuplicateMessageIsDroppedWhileTheStepIsAlive(t *testing.T) {

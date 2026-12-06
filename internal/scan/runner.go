@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -283,6 +285,9 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 			if err != nil {
 				return pipeline.Outcome{}, nil, err
 			}
+			if err := r.skipUsedProbeIDs(ctx, sc, st); err != nil {
+				return pipeline.Outcome{}, nil, err
+			}
 			if err := e.WrapUp(ctx, st); err != nil {
 				return pipeline.Outcome{}, nil, err
 			}
@@ -307,8 +312,52 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 	if err != nil {
 		return pipeline.Outcome{}, nil, err
 	}
+	if err := r.skipUsedProbeIDs(ctx, sc, st); err != nil {
+		return pipeline.Outcome{}, nil, err
+	}
 	out, err := e.Run(ctx, st, *sc.NextStep, answer)
 	return out, st, err
+}
+
+// skipUsedProbeIDs moves the probe counter past ids a cut-off or dropped attempt already used, so a
+// rerun's probes never share an id with the abandoned ones. Only a rerun or the stop step reads the record.
+func (r *Runner) skipUsedProbeIDs(ctx context.Context, sc *Scan, st *pipeline.State) error {
+	if run := stepOf(ctx); run == nil || (run.attempt <= 1 && run.kind != StepStop) {
+		return nil
+	}
+	n, err := highestProbe(filepath.Join(r.recordDir(sc), "events.jsonl"))
+	if err != nil {
+		return err
+	}
+	st.ProbeCount = max(st.ProbeCount, n)
+	return nil
+}
+
+// highestProbe is the largest n of a probe.started event's P<n> id in an events file.
+func highestProbe(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 256<<20)
+	highest := 0
+	for sc.Scan() {
+		var ev struct {
+			Type string `json:"type"`
+			Data struct {
+				ProbeID string `json:"probeId"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "probe.started" {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(ev.Data.ProbeID, "P")); err == nil {
+			highest = max(highest, n)
+		}
+	}
+	return highest, sc.Err()
 }
 
 // answer loads the checkpoint answer an apply step applies.
