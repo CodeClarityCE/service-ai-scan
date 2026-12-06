@@ -18,6 +18,8 @@ type Server struct {
 	Ripgrep string
 	Semgrep string
 	Rules   string
+	// EdgeRules holds the pinned listener and registration rules.
+	EdgeRules string
 
 	root      string
 	mu        sync.Mutex
@@ -86,6 +88,8 @@ func (s *Server) Call(ctx context.Context, req Request) Response {
 		out, err = s.searchCode(ctx, in, maxBytes)
 	case SemgrepScan:
 		out, err = s.semgrepScan(ctx, in, maxBytes)
+	case EdgeScan:
+		out, err = s.edgeScan(ctx, in)
 	default:
 		return Response{Outcome: OutcomeRefused, Reason: "unknown tool " + req.Tool}
 	}

@@ -24,6 +24,7 @@ type Store interface {
 	Heartbeat(ctx context.Context, id uuid.UUID) error
 	// Admit starts queued scans while fewer than limit run, calling publish inside the transaction.
 	Admit(ctx context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error)
+	PipelineStore
 }
 
 // DBStore is the Postgres Store.

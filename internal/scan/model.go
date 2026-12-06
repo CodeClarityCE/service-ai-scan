@@ -2,7 +2,10 @@
 package scan
 
 import (
+	"encoding/json"
 	"time"
+
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
@@ -46,19 +49,39 @@ type Scan struct {
 	StartedOn      *time.Time     `bun:"started_on"`
 	EndedOn        *time.Time     `bun:"ended_on"`
 	HeartbeatAt    *time.Time     `bun:"heartbeat_at"`
+	// Pipeline is the pipeline's state between steps (pipeline.State as JSON).
+	Pipeline json.RawMessage `bun:"pipeline,type:jsonb,nullzero"`
 }
 
-// Step names the work a step message runs.
-type Step struct {
-	Kind string `json:"kind"`
-}
+// Step names the work a step message runs; the pipeline defines every kind after the snapshot.
+type Step = pipeline.Step
 
-// Step kinds.
+// StepSnapshot copies the analysis's checkout; the pipeline's steps follow it.
+const StepSnapshot = "snapshot"
+
+// Checkpoint statuses.
 const (
-	StepSnapshot = "snapshot"
-	StepProbe    = "probe"
-	StepFinish   = "finish"
+	CheckpointWaiting  = "waiting"
+	CheckpointAnswered = "answered"
 )
+
+// Checkpoint is a row of ai_scan_checkpoint: a pause where a companion scan waits for a person.
+type Checkpoint struct {
+	bun.BaseModel `bun:"table:ai_scan_checkpoint,alias:c"`
+
+	ID         uuid.UUID          `bun:"id,pk,type:uuid"`
+	ScanID     uuid.UUID          `bun:"scanId,type:uuid"`
+	Seq        int                `bun:"seq"`
+	Kind       string             `bun:"kind"`
+	Status     string             `bun:"status"`
+	View       pipeline.View      `bun:"view,type:jsonb"`
+	Decision   *pipeline.Decision `bun:"decision,type:jsonb"`
+	AnsweredBy *uuid.UUID         `bun:"answeredById,type:uuid"`
+	AnsweredOn *time.Time         `bun:"answered_on"`
+	DecisionMs *int64             `bun:"decision_ms"`
+	WhyCount   *int               `bun:"why_count"`
+	CreatedOn  time.Time          `bun:"created_on"`
+}
 
 // Message is the body of an ai_scan_steps message.
 type Message struct {

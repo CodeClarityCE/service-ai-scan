@@ -40,6 +40,8 @@ const (
 	ListDirectory = "list_directory"
 	SearchCode    = "search_code"
 	SemgrepScan   = "semgrep_scan"
+	// EdgeScan runs the pinned listener and registration rules; only the pipeline calls it.
+	EdgeScan = "edge_scan"
 )
 
 // Definitions lists every tool the model may call.
