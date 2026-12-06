@@ -67,6 +67,9 @@ settings fixed in code.
   base URL across organizations, at the smallest `max_concurrent_scans` among their rows; other
   kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not, and an
   answered checkpoint queues its scan again until a slot is free.
+- Consent: a new scan on a hosted endpoint starts only under the endpoint's latest consent, given
+  for its model and base URL, not withdrawn, at the current text version (`ConsentTextVersion`,
+  kept in step with the API's `CONSENT_TEXT_VERSION`); the scan pins that consent at admission.
 - Private hosts: every connection to an endpoint checks the resolved address and refuses private,
   loopback and link-local destinations (cloud metadata included) unless the URL's host is listed in
   `AI_SCAN_ALLOWED_PRIVATE_HOSTS`. Proxies and redirects are not followed.

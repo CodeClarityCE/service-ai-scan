@@ -45,6 +45,8 @@ var schema = []string{
 	// In-app notifications (see api CreateCodeclarityBetaBaseline).
 	`CREATE TABLE "notification" ("id" uuid DEFAULT uuid_generate_v4() NOT NULL PRIMARY KEY, "title" character varying(100) NOT NULL, "description" text NOT NULL, "content" jsonb NOT NULL, "type" character varying NOT NULL, "content_type" character varying NOT NULL)`,
 	`CREATE TABLE "notification_users_user" ("notificationId" uuid NOT NULL REFERENCES notification(id) ON DELETE CASCADE, "userId" uuid NOT NULL, PRIMARY KEY ("notificationId", "userId"))`,
+	// Hosted endpoint consent (see api AddAiScanEndpointConsent).
+	`CREATE TABLE "ai_scan_endpoint_consent" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "given_on" TIMESTAMP WITH TIME ZONE NOT NULL, "provider" character varying(20) NOT NULL, "model" character varying(200) NOT NULL, "base_url" character varying(500) NOT NULL, "text_version" integer NOT NULL, "text_hash" character varying(64) NOT NULL, "withdrawn_on" TIMESTAMP WITH TIME ZONE, "endpointId" uuid NOT NULL, "givenById" uuid, "withdrawnById" uuid, PRIMARY KEY ("id"))`,
 }
 
 func testStore(t *testing.T) *DBStore {

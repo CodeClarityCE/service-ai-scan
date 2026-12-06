@@ -281,12 +281,11 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			return err
 		}
 		var queued []Scan
-		err = tx.NewSelect().Model(&queued).Column("id", "endpoint", "endpointId").Where("status = ?", StatusQueued).
-			OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
+		err = tx.NewSelect().Model(&queued).Column("id", "endpoint", "endpointId", "started_on", "step_seq").
+			Where("status = ?", StatusQueued).OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
 		if err != nil {
 			return err
 		}
-		first := &Step{Kind: StepSnapshot}
 		for _, q := range queued {
 			if len(admitted) >= room {
 				break
@@ -294,18 +293,25 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			if allow != nil && !allow(q.EndpointID) {
 				continue
 			}
+			// A scan queued again after a checkpoint answer is under way; only new scans need current consent.
+			if q.StartedOn == nil {
+				ok, err := repinConsent(ctx, tx, &q)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			}
 			if !capacity.take(&q) {
 				continue
 			}
-			now := s.Now()
-			if _, err := tx.NewUpdate().Model((*Scan)(nil)).
-				Set("status = ?", StatusRunning).Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").
-				Set("stage = ?", first.Kind).Set("started_on = ?", now).Set("heartbeat_at = ?", now).
-				Where("id = ?", q.ID).Exec(ctx); err != nil {
+			seq, err := s.start(ctx, tx, &q)
+			if err != nil {
 				return err
 			}
 			// A message for a scan whose admission then rolls back is dropped as stale.
-			if err := publish(Message{ScanID: q.ID, Seq: 1}); err != nil {
+			if err := publish(Message{ScanID: q.ID, Seq: seq}); err != nil {
 				return err
 			}
 			admitted = append(admitted, q.ID)
@@ -316,6 +322,21 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 		return nil, err
 	}
 	return admitted, nil
+}
+
+// start runs an admitted scan: a new one from its snapshot, an answered one from the step it has next.
+func (s *DBStore) start(ctx context.Context, tx bun.Tx, q *Scan) (int, error) {
+	now := s.Now()
+	up := tx.NewUpdate().Model((*Scan)(nil)).Set("status = ?", StatusRunning).Set("heartbeat_at = ?", now).
+		Set("requeued_at = NULL").Where("id = ?", q.ID)
+	if q.StartedOn != nil {
+		_, err := up.Exec(ctx)
+		return q.StepSeq, err
+	}
+	first := &Step{Kind: StepSnapshot}
+	_, err := up.Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").
+		Set("stage = ?", first.Kind).Set("started_on = ?", now).Exec(ctx)
+	return 1, err
 }
 
 func checkOne(res sql.Result, err error) error {
