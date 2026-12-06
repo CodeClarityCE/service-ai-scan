@@ -35,7 +35,7 @@ removes the folders of scans whose row was deleted with their project or organiz
 ## Recovery, stop and caps
 
 - After each model turn a step writes `heartbeat_at` and adds its time to `running_ms`.
-  Every 30 seconds the reaper republishes the step of a running scan whose heartbeat
+  Every 30 seconds the heartbeat reaper republishes the step of a running scan whose heartbeat
   is older than 10 minutes. The cut-off step reruns from its start; its partial events
   stay in the record, followed by a `step.abandoned` event.
 - A step message is claimed before it runs (`step_attempt`). A duplicate is dropped
