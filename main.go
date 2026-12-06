@@ -180,7 +180,10 @@ func runWorker(ctx context.Context) error {
 		ScratchDir:   env("AI_SCAN_SCRATCH_DIR", "/scratch"),
 		DownloadPath: env("DOWNLOAD_PATH", "/private"),
 		Publish:      broker.Publish, Log: log, Now: time.Now,
-		Header:       header(map[string]any{"maxToolTurnsPerProbe": maxTurns, "toolResultMaxBytes": toolResultMaxBytes}),
+		Header: header(map[string]any{
+			"maxToolTurnsPerProbe": maxTurns, "toolResultMaxBytes": toolResultMaxBytes,
+			"maxRunningHours": int(scan.MaxRunning.Hours()), "heartbeatStaleMinutes": int(scan.StaleAfter.Minutes()),
+		}),
 		MaxToolTurns: maxTurns, ToolResultMaxBytes: toolResultMaxBytes,
 	}
 	admitter := &scan.Admitter{
@@ -190,6 +193,8 @@ func runWorker(ctx context.Context) error {
 	go admitter.Run(ctx, 5*time.Second)
 	reaper := &scan.Reaper{Store: store, RecordsDir: runner.RecordsDir, Log: log}
 	go reaper.Run(ctx, time.Minute)
+	heartbeats := &scan.HeartbeatReaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
+	go heartbeats.Run(ctx, 30*time.Second)
 	log.WithField("replicas", replicas).Info("worker started")
 	queue.Consume(ctx, base.ConfigSvc.AMQP.URL, log, runner.Handle)
 	return nil

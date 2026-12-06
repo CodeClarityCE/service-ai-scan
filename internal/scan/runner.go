@@ -41,6 +41,10 @@ type Runner struct {
 	MaxToolTurns int
 	// ToolResultMaxBytes caps each tool result.
 	ToolResultMaxBytes int
+	// PipelineProgress reports what only the pipeline knows for the progress line; nil leaves it out.
+	PipelineProgress func(ctx context.Context, sc *Scan) (PipelineProgress, error)
+	// WrapUp runs in the stop step on the findings so far; nil does nothing.
+	WrapUp func(ctx context.Context, sc *Scan, log logrus.FieldLogger) error
 }
 
 // errUser is a failure whose text is safe to show: it names no source.
@@ -116,17 +120,57 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		log.WithFields(logrus.Fields{"status": sc.Status, "step_seq": sc.StepSeq}).Debug("dropped a stale step message")
 		return nil
 	}
-	kind := sc.NextStep.Kind
-	log = log.WithField("step", kind)
-	started := r.Now()
-	log.Info("step started")
-	next, status, err := r.run(ctx, sc, kind, log)
-	if errors.Is(err, ErrScanGone) {
-		log.Info("scan was deleted during the step; it ends here")
+	attempt, err := r.Store.Claim(ctx, sc.ID, msg.Seq, r.Now().Add(-StaleAfter))
+	if errors.Is(err, ErrStale) {
+		log.Debug("dropped a step message: another worker holds the step")
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	kind := sc.NextStep.Kind
+	started := r.Now()
+	run := &stepRun{scan: sc.ID, seq: msg.Seq, attempt: attempt, kind: kind, mark: started}
+	if attempt > 1 {
+		// The events since the last step's end belong to a cut-off attempt; the step reruns from its start.
+		log.WithField("attempt", attempt).Info("step resumed after a lost worker")
+		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}); err != nil {
+			return r.fail(ctx, sc, kind, err, log)
+		}
+	}
+	stop, err := r.shouldStop(ctx, run, Beat{StopRequested: sc.StopRequested, RunningMs: sc.RunningMs})
+	if err != nil {
+		return err
+	}
+	if stop {
+		kind, run.kind = StepStop, StepStop
+		if fresh, err := r.Store.Get(ctx, sc.ID); err == nil {
+			sc.StopReason = fresh.StopReason
+		}
+	}
+	log = log.WithField("step", kind)
+	ctx = withStep(ctx, run)
+	log.Info("step started")
+	next, status, err := r.run(ctx, sc, kind, log)
+	switch {
+	case errors.Is(err, errSuperseded), errors.Is(err, ErrScanGone):
+		log.Info("step taken over or scan deleted; this worker stops")
+		return nil
+	case errors.Is(err, errStopRequested):
+		next, status = &Step{Kind: StepStop}, StatusRunning
+	case err != nil:
 		return r.fail(ctx, sc, kind, err, log)
+	}
+	// Count the rest of the step's time, and catch a stop asked for after its last model turn.
+	b, err := r.beat(ctx, run)
+	if errors.Is(err, errSuperseded) {
+		log.Info("step taken over or scan gone; its result is dropped")
+		return nil
+	}
+	if err == nil && next != nil {
+		if stop, _ := r.shouldStop(ctx, run, b); stop {
+			next, status = &Step{Kind: StepStop}, StatusRunning
+		}
 	}
 	if err := r.Store.Advance(ctx, sc.ID, msg.Seq, next, status); err != nil {
 		if errors.Is(err, ErrStale) {
@@ -135,7 +179,14 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		}
 		return err
 	}
-	log.WithFields(logrus.Fields{"duration_ms": r.Now().Sub(started).Milliseconds(), "status": status}).Info("step finished")
+	took := r.Now().Sub(started)
+	log.WithFields(logrus.Fields{"duration_ms": took.Milliseconds(), "status": status}).Info("step finished")
+	// A step that talked to the model counts as a probe.
+	var probe *time.Duration
+	if run.turns > 0 {
+		probe = &took
+	}
+	r.saveProgress(ctx, sc, probe)
 	if next != nil {
 		return r.Publish(Message{ScanID: sc.ID, Seq: msg.Seq + 1})
 	}
@@ -150,6 +201,8 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 		return &Step{Kind: StepFinish}, StatusRunning, r.probe(ctx, sc, log)
 	case StepFinish:
 		return nil, StatusFinished, r.finish(ctx, sc)
+	case StepStop:
+		return nil, StatusStopped, r.stop(ctx, sc, log)
 	}
 	return nil, "", fmt.Errorf("unknown step kind %q", kind)
 }
@@ -280,15 +333,24 @@ func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) er
 		if err != nil {
 			return err
 		}
+		beatErr := r.turnDone(ctx)
+		if errors.Is(beatErr, errSuperseded) {
+			return beatErr
+		}
 		if _, err := w.Append("model.exchange", map[string]any{"turn": turn, "exchange": ex}); err != nil {
 			return err
 		}
 		if err := r.alive(ctx, sc.ID); err != nil {
 			return err
 		}
-		_ = r.Store.Heartbeat(ctx, sc.ID)
 		log.WithFields(logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
 			"input_tokens": ex.Usage.InputTokens, "output_tokens": ex.Usage.OutputTokens}).Info("model turn")
+		if beatErr != nil {
+			if _, err := w.Append("probe.finished", map[string]any{"outcome": "stopped", "turns": turn}); err != nil {
+				return err
+			}
+			return beatErr
+		}
 		if ex.StopReason == model.StopError {
 			return errUser{"The model endpoint answered with an error."}
 		}
@@ -323,6 +385,20 @@ func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) er
 		}
 		req.Messages = append(req.Messages, model.Message{Role: "user", Content: results})
 	}
+}
+
+// appendIfRecorded adds an event to the scan's record when it has one; a scan stopped before
+// its snapshot has none.
+func (r *Runner) appendIfRecorded(ctx context.Context, sc *Scan, eventType string, data any) error {
+	if _, err := os.Stat(r.recordDir(sc)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	w, err := r.openRecord(ctx, sc)
+	if err != nil {
+		return err
+	}
+	_, err = w.Append(eventType, data)
+	return err
 }
 
 func (r *Runner) finish(ctx context.Context, sc *Scan) error {

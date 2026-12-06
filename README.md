@@ -32,6 +32,25 @@ removes the folders of scans whose row was deleted with their project or organiz
 | `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock` | The tools socket                                            |
 | `DOWNLOAD_PATH`                 | `/private`                      | Analysis checkouts, mounted read-only                       |
 
+## Recovery, stop and caps
+
+- After each model turn a step writes `heartbeat_at` and adds its time to `running_ms`.
+  Every 30 seconds the heartbeat reaper republishes the step of a running scan whose heartbeat
+  is older than 10 minutes. The cut-off step reruns from its start; its partial events
+  stay in the record, followed by a `step.abandoned` event.
+- A step message is claimed before it runs (`step_attempt`). A duplicate is dropped
+  while the claim's heartbeat is fresh, and a worker whose claim was taken over, or
+  whose scan row was deleted, stops without writing more.
+- Stop: the API sets `stop_requested` on a running scan; the worker ends the current
+  probe after its model turn, then runs the `stop` step (merge and citation check on
+  the findings so far) and ends the scan `stopped`. A scan waiting at a checkpoint gets
+  the `stop` step at once from the API.
+- A scan stops with "Time cap reached: 48 hours of running." once `running_ms` reaches
+  48 hours. Waiting at a checkpoint does not count.
+- After each step the scan row's `progress` holds the progress line: stage, probes done,
+  elapsed, running and driver time, and, once the pipeline reports them, hypotheses
+  left, current pass and the estimate (median probe time times the probes left).
+
 ## Tests
 
 ```sh
