@@ -166,7 +166,8 @@ func contains(list []string, v string) bool {
 // answerer is the user the tests answer checkpoints as.
 var answerer = uuid.MustParse("6f1c2a52-0d3e-4c6b-9a57-3f0e8b1d2c4a")
 
-// answerLikeTheAPI stores a decision and queues the apply step with the API's statements.
+// answerLikeTheAPI stores a decision and queues the scan again with the apply step next, as the API
+// does; admission then resumes it.
 func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pipeline.Decision) bool {
 	t.Helper()
 	var cp Checkpoint
@@ -177,14 +178,10 @@ func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pi
 	dec, _ := json.Marshal(decide(cp.View))
 	d.exec(t, `UPDATE ai_scan_checkpoint SET status = 'answered', decision = ?, answered_on = ?, decision_ms = 2000, why_count = 0, "answeredById" = ?
 		WHERE id = ? AND status = 'waiting'`, string(dec), d.clock.Now(), answerer, cp.ID)
-	var seq int
-	err = d.db.DB.NewRaw(`UPDATE ai_scan SET status = 'running', step_seq = step_seq + 1, next_step = ?, stage = 'apply',
-		heartbeat_at = ?, step_attempt = 0 WHERE id = ? AND status = 'waiting_for_user' RETURNING step_seq`,
-		fmt.Sprintf(`{"kind":"apply","checkpointId":"%s"}`, cp.ID), d.clock.Now(), d.scan).Scan(context.Background(), &seq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.queue = append(d.queue, Message{ScanID: d.scan, Seq: seq})
+	d.exec(t, `UPDATE ai_scan SET status = 'queued', step_seq = step_seq + 1, next_step = ?, stage = 'apply',
+		heartbeat_at = ?, step_attempt = 0, requeued_at = NULL WHERE id = ? AND status = 'waiting_for_user'`,
+		fmt.Sprintf(`{"kind":"apply","checkpointId":"%s"}`, cp.ID), d.clock.Now(), d.scan)
+	d.admit(t)
 	return true
 }
 
