@@ -82,7 +82,7 @@ func (d *dbHarness) get(t *testing.T) *Scan {
 // admit starts the scan, putting its first step message on the queue.
 func (d *dbHarness) admit(t *testing.T) {
 	t.Helper()
-	if _, err := d.db.Admit(context.Background(), 1, d.runner.Publish); err != nil {
+	if _, err := d.db.Admit(context.Background(), 1, nil, d.runner.Publish); err != nil {
 		t.Fatal(err)
 	}
 }

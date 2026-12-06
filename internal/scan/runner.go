@@ -27,8 +27,11 @@ type Tools interface {
 
 // Runner runs one step of a scan per message.
 type Runner struct {
-	Store        Store
+	Store Store
+	// Endpoint, when set, serves every scan (the fake endpoint); otherwise EndpointFor builds each
+	// scan's endpoint from the settings it froze at start.
 	Endpoint     model.Endpoint
+	EndpointFor  func(sc *Scan) (model.Endpoint, error)
 	Tools        Tools
 	RecordsDir   string
 	ScratchDir   string
@@ -239,12 +242,16 @@ func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (
 	if err := source.Unpack(r.archive(sc), *sc.SourceSHA256, r.ScratchDir); err != nil {
 		return nil, err
 	}
+	endpoint, err := r.endpoint(sc)
+	if err != nil {
+		return nil, err
+	}
 	w, err := r.openRecord(ctx, sc)
 	if err != nil {
 		return nil, err
 	}
 	return &pipeline.Engine{
-		Endpoint: r.Endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
+		Endpoint: endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
 		TurnDone: func() error {
 			err := r.turnDone(ctx)
 			if errors.Is(err, errStopRequested) {
@@ -365,7 +372,22 @@ func (r *Runner) checkoutPath(sc *Scan, a *Analysis) string {
 	return filepath.Join(r.DownloadPath, sc.OrganizationID.String(), "projects", sc.ProjectID.String(), folder)
 }
 
+// endpoint is the model endpoint a scan runs on.
+func (r *Runner) endpoint(sc *Scan) (model.Endpoint, error) {
+	if r.Endpoint != nil {
+		return r.Endpoint, nil
+	}
+	if r.EndpointFor == nil {
+		return nil, ErrNoEndpoint
+	}
+	return r.EndpointFor(sc)
+}
+
 func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger) error {
+	endpoint, err := r.endpoint(sc)
+	if err != nil {
+		return err
+	}
 	if sc.AnalysisID == nil {
 		return ErrRunAnalysisFirst
 	}
@@ -394,7 +416,7 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 		"scanId": sc.ID, "organizationId": sc.OrganizationID, "projectId": sc.ProjectID,
 		"analysisId": sc.AnalysisID, "mode": sc.Mode, "createdOn": sc.CreatedOn,
 		"sourceState": map[string]any{"commit": commit, "branch": a.Branch, "archiveSha256": sha},
-		"endpoint":    r.Endpoint.Settings(),
+		"endpoint":    endpoint.Settings(),
 	}
 	for k, v := range r.Header {
 		header[k] = v
@@ -410,7 +432,7 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 		}
 	}
 	log.WithField("archive_bytes", fileSize(r.archive(sc))).Info("source copied")
-	return r.Store.SetSource(ctx, sc.ID, sc.StepSeq, commit, sha, r.Endpoint.Settings())
+	return r.Store.SetSource(ctx, sc.ID, sc.StepSeq, commit, sha, endpoint.Settings())
 }
 
 func fileSize(path string) int64 {

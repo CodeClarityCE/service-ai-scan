@@ -31,24 +31,26 @@ const (
 type Scan struct {
 	bun.BaseModel `bun:"table:ai_scan,alias:s"`
 
-	ID             uuid.UUID      `bun:"id,pk,type:uuid"`
-	OrganizationID uuid.UUID      `bun:"organizationId,type:uuid"`
-	ProjectID      uuid.UUID      `bun:"projectId,type:uuid"`
-	AnalysisID     *uuid.UUID     `bun:"analysisId,type:uuid"`
-	Mode           string         `bun:"mode"`
-	Status         string         `bun:"status"`
-	Stage          *string        `bun:"stage"`
-	StepSeq        int            `bun:"step_seq"`
-	NextStep       *Step          `bun:"next_step,type:jsonb"`
-	StopRequested  bool           `bun:"stop_requested"`
-	Endpoint       map[string]any `bun:"endpoint,type:jsonb"`
-	SourceCommit   *string        `bun:"source_commit"`
-	SourceSHA256   *string        `bun:"source_sha256"`
-	FailureReason  *string        `bun:"failure_reason"`
-	CreatedOn      time.Time      `bun:"created_on"`
-	StartedOn      *time.Time     `bun:"started_on"`
-	EndedOn        *time.Time     `bun:"ended_on"`
-	HeartbeatAt    *time.Time     `bun:"heartbeat_at"`
+	ID             uuid.UUID  `bun:"id,pk,type:uuid"`
+	OrganizationID uuid.UUID  `bun:"organizationId,type:uuid"`
+	ProjectID      uuid.UUID  `bun:"projectId,type:uuid"`
+	AnalysisID     *uuid.UUID `bun:"analysisId,type:uuid"`
+	Mode           string     `bun:"mode"`
+	Status         string     `bun:"status"`
+	Stage          *string    `bun:"stage"`
+	StepSeq        int        `bun:"step_seq"`
+	NextStep       *Step      `bun:"next_step,type:jsonb"`
+	StopRequested  bool       `bun:"stop_requested"`
+	// Endpoint holds the endpoint settings frozen at start; EndpointID is the row they came from.
+	Endpoint      map[string]any `bun:"endpoint,type:jsonb"`
+	EndpointID    *uuid.UUID     `bun:"endpointId,type:uuid"`
+	SourceCommit  *string        `bun:"source_commit"`
+	SourceSHA256  *string        `bun:"source_sha256"`
+	FailureReason *string        `bun:"failure_reason"`
+	CreatedOn     time.Time      `bun:"created_on"`
+	StartedOn     *time.Time     `bun:"started_on"`
+	EndedOn       *time.Time     `bun:"ended_on"`
+	HeartbeatAt   *time.Time     `bun:"heartbeat_at"`
 	// RunningMs counts time spent inside steps; waiting at a checkpoint is not counted.
 	RunningMs  int64   `bun:"running_ms"`
 	StopReason *string `bun:"stop_reason"`

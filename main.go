@@ -22,6 +22,7 @@ import (
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/fixture"
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/netguard"
 	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/queue"
 	"github.com/CodeClarityCE/service-ai-scan/internal/records"
@@ -105,23 +106,16 @@ func runToolsServer(ctx context.Context) error {
 	return srv.Serve(ctx, l)
 }
 
-func endpointFromEnv() (model.Endpoint, model.Checker, error) {
-	switch kind := env("AI_SCAN_ENDPOINT", "fake"); kind {
+// fakeEndpoint returns the scripted endpoint when AI_SCAN_ENDPOINT=fake (tests and the dev stack);
+// otherwise each scan runs on the organization endpoint it was started on.
+func fakeEndpoint() (*model.Fake, error) {
+	switch kind := env("AI_SCAN_ENDPOINT", ""); kind {
 	case "fake":
-		f := &model.Fake{Replies: model.ListThenFinish}
-		return f, f, nil
-	case "ollama":
-		ctxLen, err := envInt("AI_SCAN_OLLAMA_CONTEXT_LENGTH", model.MinContextLength)
-		if err != nil {
-			return nil, nil, err
-		}
-		o := &model.Ollama{BaseURL: os.Getenv("AI_SCAN_OLLAMA_BASE_URL"), Model: os.Getenv("AI_SCAN_OLLAMA_MODEL"), ContextLength: ctxLen}
-		if o.BaseURL == "" || o.Model == "" {
-			return nil, nil, errors.New("AI_SCAN_OLLAMA_BASE_URL and AI_SCAN_OLLAMA_MODEL are required for the ollama endpoint")
-		}
-		return o, o, nil
+		return &model.Fake{Replies: model.ListThenFinish}, nil
+	case "":
+		return nil, nil
 	default:
-		return nil, nil, fmt.Errorf("AI_SCAN_ENDPOINT %q is not supported; use ollama or fake", kind)
+		return nil, fmt.Errorf("AI_SCAN_ENDPOINT %q is not supported; leave it unset, or use fake", kind)
 	}
 }
 
@@ -171,10 +165,11 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	endpoint, checker, err := endpointFromEnv()
+	fake, err := fakeEndpoint()
 	if err != nil {
 		return err
 	}
+	policy := netguard.Policy{AllowedPrivateHosts: netguard.ParseHosts(os.Getenv("AI_SCAN_ALLOWED_PRIVATE_HOSTS")), Timeout: 60 * time.Second}
 	base, err := boilerplates.CreateServiceBaseWithName("service-ai-scan")
 	if err != nil {
 		return err
@@ -191,7 +186,7 @@ func runWorker(ctx context.Context) error {
 	defer broker.Close()
 	store := &scan.DBStore{DB: base.DB.CodeClarity, Now: time.Now}
 	runner := &scan.Runner{
-		Store: store, Endpoint: endpoint, Tools: toolsClient,
+		Store: store, EndpointFor: scan.EndpointFor(policy), Tools: toolsClient,
 		RecordsDir:   env("AI_SCAN_RECORDS_DIR", "/records"),
 		ScratchDir:   env("AI_SCAN_SCRATCH_DIR", "/scratch"),
 		DownloadPath: env("DOWNLOAD_PATH", "/private"),
@@ -202,10 +197,18 @@ func runWorker(ctx context.Context) error {
 		}),
 		PipelineProgress: scan.PipelineCounts,
 	}
+	preflight := &scan.Preflight{Store: store, Check: scan.OllamaCheck(policy), Log: log, Now: time.Now, RecheckAfter: time.Minute}
 	admitter := &scan.Admitter{
-		Store: store, Checker: checker, Publish: broker.Publish, Log: log,
-		Replicas: replicas, Consumers: broker.Consumers, CheckEvery: 10 * time.Minute, Now: time.Now,
+		Store: store, Endpoints: store, Preflight: preflight, Publish: broker.Publish, Log: log,
+		Replicas: replicas, Consumers: broker.Consumers, Now: time.Now,
 	}
+	if fake != nil {
+		// Every scan runs on the scripted endpoint, and endpoint rows count as ready.
+		runner.Endpoint = fake
+		preflight.Check = func(context.Context, scan.EndpointRow) error { return nil }
+		admitter.Endpoints = nil
+	}
+	go preflight.Run(ctx, 10*time.Minute)
 	go admitter.Run(ctx, 5*time.Second)
 	retentionDays := scan.RetentionDays(os.Getenv("AI_SCAN_RECORD_RETENTION_DAYS"), log)
 	reaper := &scan.Reaper{

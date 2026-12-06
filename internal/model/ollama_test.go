@@ -14,6 +14,8 @@ func fakeOllama(t *testing.T, numCtx int, chat func(body map[string]any) (int, s
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/api/version":
+			_, _ = io.WriteString(w, `{"version":"0.13.1"}`)
 		case "/api/tags":
 			_, _ = io.WriteString(w, `{"models":[{"name":"qwen-scan:128k"}]}`)
 		case "/api/show":

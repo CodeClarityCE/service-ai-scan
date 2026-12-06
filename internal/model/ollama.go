@@ -23,6 +23,8 @@ type Ollama struct {
 	Model         string
 	ContextLength int
 	Client        *http.Client
+	// Pinned holds the endpoint settings frozen at the scan's start, written beside the sampling settings.
+	Pinned map[string]any
 
 	calls int
 }
@@ -47,11 +49,18 @@ func (o *Ollama) client() *http.Client {
 
 // Settings implements Endpoint.
 func (o *Ollama) Settings() map[string]any {
-	return map[string]any{
+	s := map[string]any{}
+	for k, v := range o.Pinned {
+		s[k] = v
+	}
+	for k, v := range map[string]any{
 		"kind": "ollama", "baseUrl": o.BaseURL, "model": o.Model, "contextLength": o.ContextLength,
 		"temperature": ollamaTemperature, "topP": ollamaTopP, "seed": ollamaSeed,
 		"maxTokens": ollamaMaxTokens, "reasoningEffort": ollamaReasoning,
+	} {
+		s[k] = v
 	}
+	return s
 }
 
 func (o *Ollama) api(ctx context.Context, path string, body any, out any) error {
@@ -69,7 +78,10 @@ func (o *Ollama) api(ctx context.Context, path string, body any, out any) error 
 	req.Header.Set("content-type", "application/json")
 	resp, err := o.client().Do(req)
 	if err != nil {
-		return fmt.Errorf("Ollama %s is unreachable", path)
+		if strings.Contains(err.Error(), "AI_SCAN_ALLOWED_PRIVATE_HOSTS") {
+			return errors.New("the base URL resolves to a private, loopback or link-local address; the operator must list its host in AI_SCAN_ALLOWED_PRIVATE_HOSTS")
+		}
+		return fmt.Errorf("Ollama is unreachable (%s)", path)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -78,10 +90,17 @@ func (o *Ollama) api(ctx context.Context, path string, body any, out any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }
 
-// Check implements Checker: the model must exist and serve at least MinContextLength tokens.
+// Check implements Checker: Ollama answers its version, has the model, and the model serves at
+// least MinContextLength tokens.
 func (o *Ollama) Check(ctx context.Context) error {
 	if o.ContextLength < MinContextLength {
 		return fmt.Errorf("configured context %d is below %d", o.ContextLength, MinContextLength)
+	}
+	var version struct {
+		Version string `json:"version"`
+	}
+	if err := o.api(ctx, "/api/version", nil, &version); err != nil {
+		return err
 	}
 	var tags struct {
 		Models []struct {
@@ -106,7 +125,7 @@ func (o *Ollama) Check(ctx context.Context) error {
 	}
 	numCtx := numCtxOf(show.Parameters)
 	if numCtx < o.ContextLength {
-		return fmt.Errorf("model %s sets num_ctx %d, scans need %d", o.Model, numCtx, o.ContextLength)
+		return fmt.Errorf("model %s serves num_ctx %d tokens of context; scans need at least %d", o.Model, numCtx, o.ContextLength)
 	}
 	return nil
 }
