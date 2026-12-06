@@ -1,0 +1,120 @@
+package scan
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/CodeClarityCE/utility-boilerplates/testdeps"
+	"github.com/google/uuid"
+)
+
+// schema is the part of the API's tables the store touches (see api AddAiScans).
+var schema = []string{
+	`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`,
+	`CREATE TABLE project ("id" uuid PRIMARY KEY, "type" varchar NOT NULL)`,
+	`CREATE TABLE analysis ("id" uuid PRIMARY KEY, "projectId" uuid, "branch" varchar(25) NOT NULL, "commit_hash" varchar(64))`,
+	`CREATE TABLE "ai_scan" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "mode" character varying(20) NOT NULL, "status" character varying(30) NOT NULL, "stage" character varying(30), "step_seq" integer NOT NULL DEFAULT '0', "next_step" jsonb, "stop_requested" boolean NOT NULL DEFAULT false, "endpoint" jsonb, "source_commit" character varying(64), "source_sha256" character(64), "progress" jsonb, "failure_reason" character varying(500), "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "started_on" TIMESTAMP WITH TIME ZONE, "ended_on" TIMESTAMP WITH TIME ZONE, "heartbeat_at" TIMESTAMP WITH TIME ZONE, "organizationId" uuid NOT NULL, "projectId" uuid NOT NULL, "analysisId" uuid, "createdById" uuid, PRIMARY KEY ("id"))`,
+}
+
+func testStore(t *testing.T) *DBStore {
+	t.Helper()
+	db := testdeps.Postgres(t)
+	for _, q := range schema {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &DBStore{DB: db, Now: time.Now}
+}
+
+func queue(t *testing.T, s *DBStore, n int) []uuid.UUID {
+	t.Helper()
+	var ids []uuid.UUID
+	for i := 0; i < n; i++ {
+		id := uuid.New()
+		_, err := s.DB.Exec(`INSERT INTO ai_scan (id, mode, status, created_on, "organizationId", "projectId") VALUES (?, 'companion', 'queued', ?, ?, ?)`,
+			id, time.Now().Add(time.Duration(i)*time.Second), uuid.New(), uuid.New())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
+	s := testStore(t)
+	ids := queue(t, s, 3)
+	var sent []Message
+	got, err := s.Admit(context.Background(), 2, func(m Message) error { sent = append(sent, m); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != ids[0] || got[1] != ids[1] || len(sent) != 2 || sent[0].Seq != 1 {
+		t.Fatalf("admitted %v, sent %v", got, sent)
+	}
+	// Both slots are taken, so nothing more is admitted.
+	if got, _ := s.Admit(context.Background(), 2, func(Message) error { return nil }); len(got) != 0 {
+		t.Fatalf("admitted %v past the limit", got)
+	}
+	sc, _ := s.Get(context.Background(), ids[0])
+	if sc.Status != StatusRunning || sc.StepSeq != 1 || sc.NextStep.Kind != StepSnapshot {
+		t.Fatalf("got %+v", sc)
+	}
+}
+
+func TestAdmitRollsBackWhenPublishFails(t *testing.T) {
+	s := testStore(t)
+	ids := queue(t, s, 1)
+	if _, err := s.Admit(context.Background(), 1, func(Message) error { return errors.New("broker down") }); err == nil {
+		t.Fatal("want the publish error")
+	}
+	if sc, _ := s.Get(context.Background(), ids[0]); sc.Status != StatusQueued {
+		t.Fatalf("scan is %s after a failed publish", sc.Status)
+	}
+}
+
+func TestAdvanceAndFailCheckTheStep(t *testing.T) {
+	s := testStore(t)
+	ids := queue(t, s, 2)
+	ctx := context.Background()
+	if _, err := s.Admit(ctx, 2, func(Message) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Advance(ctx, ids[0], 1, &Step{Kind: StepProbe}, StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Advance(ctx, ids[0], 1, &Step{Kind: StepProbe}, StatusRunning); !errors.Is(err, ErrStale) {
+		t.Fatalf("a second advance of the same step must be stale, got %v", err)
+	}
+	if err := s.Advance(ctx, ids[0], 2, nil, StatusFinished); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := s.Get(ctx, ids[0])
+	if sc.Status != StatusFinished || sc.EndedOn == nil || sc.NextStep != nil {
+		t.Fatalf("got %+v", sc)
+	}
+	if err := s.Fail(ctx, ids[1], 1, "boom"); err != nil {
+		t.Fatal(err)
+	}
+	if sc, _ := s.Get(ctx, ids[1]); sc.Status != StatusFailed || *sc.FailureReason != "boom" {
+		t.Fatalf("got %+v", sc)
+	}
+}
+
+func TestAnalysisJoinsProjectType(t *testing.T) {
+	s := testStore(t)
+	project, analysis := uuid.New(), uuid.New()
+	if _, err := s.DB.Exec(`INSERT INTO project (id, type) VALUES (?, 'FILE')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO analysis (id, "projectId", branch, commit_hash) VALUES (?, ?, 'main', NULL)`, analysis, project); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Analysis(context.Background(), analysis)
+	if err != nil || a.ProjectType != "FILE" || a.Branch != "main" || a.Commit != nil {
+		t.Fatalf("got %+v, %v", a, err)
+	}
+}
