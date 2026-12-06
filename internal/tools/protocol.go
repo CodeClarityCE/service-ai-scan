@@ -1,6 +1,5 @@
-// Package tools runs the read-only tools a model may call over a scan's source.
-// The server side runs in the ai-scan-tools container (no network, read-only source);
-// the client side runs in the worker and talks to it over a Unix socket.
+// Package tools runs the model's read-only source tools: the server in the ai-scan-tools container
+// (no network, read-only source), the client in the worker over a Unix socket.
 package tools
 
 import "encoding/json"

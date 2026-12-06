@@ -32,6 +32,8 @@ type EndpointRow struct {
 	Model         string    `bun:"model"`
 	BaseURL       string    `bun:"base_url"`
 	ContextLength *int      `bun:"context_length"`
+	// OrganizationID is the endpoint's organization, for log context.
+	OrganizationID uuid.UUID `bun:"organizationId,type:uuid"`
 }
 
 // endpointKeyRow holds an endpoint's sealed API key, read only to send a request.
@@ -166,7 +168,7 @@ type result struct {
 func (p *Preflight) check(ctx context.Context, e EndpointRow) bool {
 	err := p.Check(ctx, e)
 	now := p.Now()
-	log := p.Log.WithField("endpoint_id", e.ID)
+	log := p.Log.WithFields(logrus.Fields{"endpoint_id": e.ID, "organization_id": e.OrganizationID})
 	if serr := p.Store.SetEndpointStatus(ctx, e.ID, err, now); serr != nil {
 		log.WithError(serr).Warn("could not store the endpoint check")
 	}

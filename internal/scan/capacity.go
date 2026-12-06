@@ -20,7 +20,7 @@ type capacity struct {
 
 // capacityKey names the group an endpoint's scans share.
 func capacityKey(kind, baseURL, id string) string {
-	if kind == "ollama" {
+	if kind == KindOllama {
 		return "ollama " + normalizeBaseURL(baseURL)
 	}
 	return "row " + id

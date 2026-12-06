@@ -38,7 +38,7 @@ message is cut to its status and first 200 characters (`model.ErrorDetail`).
 | ------------------------------- | ----------------------------------- | -------------------------------------------------------------------- |
 | `AI_SCAN_ENDPOINT`              |                                     | Unset: each scan runs on its organization endpoint. `fake`: scripted |
 | `AI_SCAN_ALLOWED_PRIVATE_HOSTS` |                                     | Endpoint hosts allowed on private addresses, comma-separated         |
-| `AI_SCAN_REPLICAS`              | `1`                                 | Scans that run at once; capped by the workers listening              |
+| `AI_SCAN_REPLICAS`              | `1`                                 | Scans at once; capped by the workers listening, warns if unequal     |
 | `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                                     |
 | `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                          |
 | `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                                     |
@@ -65,12 +65,13 @@ settings fixed in code.
 - Capacity: the oldest queued scan whose endpoint has room starts first, so a scan on a free
   endpoint passes older ones on a full endpoint. Ollama endpoints share capacity per normalized
   base URL across organizations, at the smallest `max_concurrent_scans` among their rows; other
-  kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not.
+  kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not, and an
+  answered checkpoint queues its scan again until a slot is free.
 - Private hosts: every connection to an endpoint checks the resolved address and refuses private,
   loopback and link-local destinations (cloud metadata included) unless the URL's host is listed in
   `AI_SCAN_ALLOWED_PRIVATE_HOSTS`. Proxies and redirects are not followed.
 - With `AI_SCAN_ENDPOINT=fake` every scan runs on the scripted endpoint and every endpoint row
-  counts as ready; the dev stack and CI use it.
+  counts as ready; tests and CI use it. The dev stack runs on organization endpoint rows.
 
 ## Companion pipeline
 

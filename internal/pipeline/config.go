@@ -1,7 +1,6 @@
 package pipeline
 
-// Fixed configuration: the preview's tuned defaults with #500's changes. Not configurable; written
-// into every record's header.
+// Fixed configuration: the preview's tuned defaults, written into every record's header.
 const (
 	ReconTurns          = 35
 	ProbeTurns          = 25

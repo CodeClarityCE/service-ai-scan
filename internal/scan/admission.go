@@ -21,6 +21,23 @@ type Admitter struct {
 	// Consumers reports how many workers listen on the step queue.
 	Consumers func() (int, error)
 	Now       func() time.Time
+
+	// seen is the consumer count last compared with Replicas.
+	seen     int
+	seenOnce bool
+}
+
+// checkConsumers warns when AI_SCAN_REPLICAS differs from the step queue's consumers, once per change.
+// Zero is skipped: this worker starts consuming just after its admitter.
+func (a *Admitter) checkConsumers(n int) {
+	if n == 0 || (a.seenOnce && n == a.seen) {
+		return
+	}
+	a.seen, a.seenOnce = n, true
+	if n != a.Replicas {
+		a.Log.WithFields(logrus.Fields{"replicas": a.Replicas, "consumers": n}).
+			Warn("AI_SCAN_REPLICAS differs from the workers consuming ai_scan_steps; set it to the number of worker replicas")
+	}
 }
 
 // ready lists the endpoints whose queued scans may start now.
@@ -47,8 +64,9 @@ func (a *Admitter) Once(ctx context.Context) {
 	if n, err := a.Consumers(); err != nil {
 		a.Log.WithError(err).Warn("could not count step queue consumers")
 		return
-	} else if n < limit {
-		limit = n
+	} else {
+		a.checkConsumers(n)
+		limit = min(limit, n)
 	}
 	allow, err := a.ready(ctx)
 	if err != nil {

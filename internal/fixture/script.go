@@ -1,6 +1,5 @@
-// Package fixture scripts a companion scan of testdata/fixture-app on the fake endpoint: the model's
-// replies, the edge scan and the person answering each checkpoint. Tests and the committed fixture
-// records use it; it never talks to a real model.
+// Package fixture scripts a companion scan of testdata/fixture-app on the fake endpoint, for tests
+// and the committed fixture records: model replies and the person's checkpoint answers.
 package fixture
 
 import (
@@ -15,9 +14,8 @@ import (
 	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
 )
 
-// Script answers each request as a model scanning the fixture app would. It plants a few
-// mistakes the pipeline must catch: a recon report missing the edge slice with a long summary,
-// a triage summary that stays too long, and a verifier report missing its reason.
+// Script answers as a model scanning the fixture app would, with a few planted mistakes the
+// pipeline must catch (missing edge slice, long summaries, a verifier report without a reason).
 func Script(req model.Request, _ int) ([]model.Block, string) {
 	prompt := firstText(req)
 	turn := 0

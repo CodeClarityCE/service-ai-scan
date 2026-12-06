@@ -71,6 +71,9 @@ func envInt(name string, def int) (int, error) {
 	return n, nil
 }
 
+// scratchDir is where the tools container and the worker share the scan's source.
+func scratchDir() string { return env("AI_SCAN_SCRATCH_DIR", "/scratch") }
+
 // Paths inside the image.
 const (
 	toolsDir  = "/opt/ai-scan"
@@ -86,7 +89,7 @@ func runToolsServer(ctx context.Context) error {
 	logrus.SetFormatter(&logrus.JSONFormatter{})
 	sock := env("AI_SCAN_TOOLS_SOCKET", defSocket)
 	srv := &tools.Server{
-		Root:      source.Root(env("AI_SCAN_SCRATCH_DIR", "/scratch")),
+		Root:      source.Root(scratchDir()),
 		Ripgrep:   env("AI_SCAN_RIPGREP", ripgrep),
 		Semgrep:   env("AI_SCAN_SEMGREP", semgrep),
 		Rules:     env("AI_SCAN_SEMGREP_RULES", rulesDir),
@@ -106,7 +109,7 @@ func runToolsServer(ctx context.Context) error {
 	return srv.Serve(ctx, l)
 }
 
-// fakeEndpoint returns the scripted endpoint when AI_SCAN_ENDPOINT=fake (tests and the dev stack);
+// fakeEndpoint returns the scripted endpoint when AI_SCAN_ENDPOINT=fake (tests and CI);
 // otherwise each scan runs on the organization endpoint it was started on.
 func fakeEndpoint() (*model.Fake, error) {
 	switch kind := env("AI_SCAN_ENDPOINT", ""); kind {
@@ -185,16 +188,16 @@ func runWorker(ctx context.Context) error {
 	broker := &queue.Broker{URL: base.ConfigSvc.AMQP.URL, Log: log}
 	defer broker.Close()
 	store := &scan.DBStore{DB: base.DB.CodeClarity, Now: time.Now}
-	// Without the secrets key, hosted endpoints fail their checks and scans; Ollama is unaffected.
+	// Without the secrets key, hosted endpoints fail and record downloads are off; Ollama is unaffected.
 	secrets, err := secretkey.Load(os.Getenv)
 	if err != nil {
-		log.WithError(err).Warn("hosted endpoint keys cannot be decrypted")
+		log.WithError(err).Warn("hosted endpoint keys cannot be decrypted and record downloads are off")
 	}
 	endpointKey := store.EndpointKey(secrets)
 	runner := &scan.Runner{
 		Store: store, EndpointFor: scan.EndpointFor(policy, endpointKey), Tools: toolsClient,
 		RecordsDir:   env("AI_SCAN_RECORDS_DIR", "/records"),
-		ScratchDir:   env("AI_SCAN_SCRATCH_DIR", "/scratch"),
+		ScratchDir:   scratchDir(),
 		DownloadPath: env("DOWNLOAD_PATH", "/private"),
 		Publish:      broker.Publish, Log: log, Now: time.Now,
 		Header: header(map[string]any{
@@ -222,7 +225,7 @@ func runWorker(ctx context.Context) error {
 		Retention: time.Duration(retentionDays) * 24 * time.Hour, Now: time.Now,
 	}
 	go reaper.Run(ctx, time.Minute)
-	serveRecords(ctx, store, runner.RecordsDir, log)
+	serveRecords(ctx, store, runner.RecordsDir, secrets, log)
 	heartbeats := &scan.HeartbeatReaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
 	go heartbeats.Run(ctx, 30*time.Second)
 	log.WithField("replicas", replicas).Info("worker started")
@@ -231,10 +234,8 @@ func runWorker(ctx context.Context) error {
 }
 
 // serveRecords streams records to the API on the internal network; with no secrets key it stays off.
-func serveRecords(ctx context.Context, store records.Scans, dir string, log logrus.FieldLogger) {
-	key, err := secretkey.Load(os.Getenv)
-	if err != nil {
-		log.WithError(err).Warn("record downloads are off")
+func serveRecords(ctx context.Context, store records.Scans, dir string, key []byte, log logrus.FieldLogger) {
+	if key == nil {
 		return
 	}
 	srv := &http.Server{

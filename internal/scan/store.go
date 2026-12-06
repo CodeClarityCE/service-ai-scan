@@ -129,9 +129,8 @@ func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string
 	})
 }
 
-// auditEnd writes the organization's audit entry for a scan that failed, or that the service
-// stopped on its own; the API audits a user's stop when it is asked. No failure details or
-// source text go in: a stop reason is one of the service's fixed sentences.
+// auditEnd audits a scan that failed or that the service stopped itself (the API audits user
+// stops). No failure details or source text go in, only the service's fixed stop sentences.
 func (s *DBStore) auditEnd(ctx context.Context, tx bun.Tx, id uuid.UUID, status string) error {
 	if status != StatusFailed && status != StatusStopped {
 		return nil

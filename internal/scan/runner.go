@@ -116,6 +116,7 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		log.WithError(err).Warn("could not read the scan for a step message")
 		return nil
 	}
+	log = log.WithFields(logrus.Fields{"organization_id": sc.OrganizationID, "project_id": sc.ProjectID})
 	if sc.Status != StatusRunning || sc.StepSeq != msg.Seq || sc.NextStep == nil {
 		log.WithFields(logrus.Fields{"status": sc.Status, "step_seq": sc.StepSeq}).Debug("dropped a stale step message")
 		return nil

@@ -6,8 +6,7 @@ import (
 	"strings"
 )
 
-// View is what a checkpoint shows: #499's items with suggestions, the progress line and what the
-// forms may choose from.
+// View is what a checkpoint shows: items with suggestions, the progress line and the forms' choices.
 type View struct {
 	Seq        int        `json:"seq"`
 	Kind       string     `json:"kind"`
@@ -64,7 +63,7 @@ type Why struct {
 	EntryPoints   []string       `json:"entryPoints,omitempty"`
 }
 
-// Decision is a full checkpoint decision (#499 kinds) with per-item marks.
+// Decision is a full checkpoint decision with per-item marks.
 type Decision struct {
 	Kind string `json:"kind"`
 	// recon
@@ -176,7 +175,7 @@ func overlapStrings(os []Overlap) []string {
 	return out
 }
 
-// Confidence maps a likelihood to #499's scale.
+// Confidence maps a likelihood to the checkpoint's high, medium or low scale.
 func Confidence(l *float64) string {
 	switch {
 	case l == nil:

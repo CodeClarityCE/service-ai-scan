@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Progress is the progress line kept on the scan row after each step (#499 decision 8).
+// Progress is the progress line kept on the scan row after each step .
 type Progress struct {
 	Stage      string `json:"stage"`
 	ProbesDone int    `json:"probesDone"`
