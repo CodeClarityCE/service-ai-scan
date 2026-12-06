@@ -54,7 +54,8 @@ func (e *Engine) recon(ctx context.Context, st *State) (Outcome, error) {
 	}
 	res, err := e.runProbe(ctx, st, probeSpec{
 		kind: StepRecon, prompt: prompt, report: reconReport(),
-		soft: func(v any) []string { return missingEdges(v.(slicesReport).Slices, listeners) },
+		soft:     func(v any) []string { return missingEdges(v.(slicesReport).Slices, listeners) },
+		softName: FallbackEdge,
 	})
 	if err != nil {
 		return Outcome{}, err
@@ -224,7 +225,11 @@ func (e *Engine) triage(ctx context.Context, st *State, key string) (Outcome, er
 	if err != nil {
 		return Outcome{}, err
 	}
-	res, err := e.runProbe(ctx, st, probeSpec{kind: StepTriage, slice: key, focus: OpenFocus, prompt: prompt, report: triageReport()})
+	spec := probeSpec{kind: StepTriage, slice: key, focus: OpenFocus, prompt: prompt, report: triageReport()}
+	if s.Kind == "edge" {
+		spec.soft, spec.softName = func(v any) []string { return missingFoci(v.(hypothesesReport).Hypotheses) }, FallbackFocus
+	}
+	res, err := e.runProbe(ctx, st, spec)
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -252,6 +257,21 @@ func (e *Engine) triage(ctx context.Context, st *State, key string) (Outcome, er
 		}
 	}
 	return e.wait(st, CheckpointTriage)
+}
+
+// missingFoci names each catalog focus an edge slice's triage gave no likelihood for.
+func missingFoci(hs []ProposedHypothesis) []string {
+	var out []string
+	for _, f := range Catalog {
+		given := false
+		for _, h := range hs {
+			given = given || (h.AttackFocus == f && h.Likelihood != nil)
+		}
+		if !given {
+			out = append(out, "edge slice: no likelihood for attack focus "+f+"; give a hypothesis with its likelihood for every catalog focus")
+		}
+	}
+	return out
 }
 
 func (e *Engine) nextHypothesis(st *State) string {

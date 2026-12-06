@@ -241,3 +241,65 @@ func guidanceOn(kind, id, text string) GuidanceInput {
 	g.Target.Kind, g.Target.ID, g.Text = kind, id, text
 	return g
 }
+
+// finished keeps the data of every probe.finished event.
+type finished struct{ data []map[string]any }
+
+func (f *finished) Append(t string, d any) error {
+	if t == "probe.finished" {
+		f.data = append(f.data, d.(map[string]any))
+	}
+	return nil
+}
+
+func TestEdgeTriageNeedsALikelihoodForEveryFocusThenFallsBack(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolHypotheses, map[string]any{"hypotheses": []any{map[string]any{
+			"attackFocus": "xss", "reason": "r", "likelihood": 0.4, "severity": "high", "summary": "short", "overlapsWith": []any{},
+		}}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "")
+	rec := &finished{}
+	e.Record = rec
+	st := &State{Slices: []Slice{{Key: "S1", Kind: "edge", Kept: true, Title: "Edge", EntryPoints: []string{"src/a.ts"}}}}
+	if _, err := e.Run(context.Background(), st, Step{Kind: StepTriage, Key: "S1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 2 || !strings.Contains(lastText(ep.requests[1]), "no likelihood for attack focus injection") {
+		t.Fatalf("want one retry naming the missing foci, got %d requests", len(ep.requests))
+	}
+	d := rec.data[len(rec.data)-1]
+	if d["fallback"] != "focus-fallback" || len(st.Hypotheses) != 1 {
+		t.Fatalf("fallback %v, %d hypotheses", d["fallback"], len(st.Hypotheses))
+	}
+}
+
+func TestAHandlerTriageMayLeaveOutFoci(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolHypotheses, map[string]any{"hypotheses": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "")
+	st := &State{Slices: []Slice{{Key: "S1", Kind: "handler", Kept: true, Title: "Route", EntryPoints: []string{"src/a.ts"}}}}
+	if _, err := e.Run(context.Background(), st, Step{Kind: StepTriage, Key: "S1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 1 {
+		t.Fatalf("a handler slice was retried: %d requests", len(ep.requests))
+	}
+}
+
+func TestTheRecordNamesTheSummaryFallbackOnlyForSummaryRules(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolSlices, map[string]any{"slices": handlers(1), "inventory": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "src/a.ts:3 codeclarity-edge-listener-http")
+	rec := &finished{}
+	e.Record = rec
+	st := &State{}
+	if _, err := e.Run(context.Background(), st, Start(st, "companion"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := rec.data[0]; d["fallback"] != "edge-fallback" {
+		t.Fatalf("recon fallback recorded as %v", d["fallback"])
+	}
+}

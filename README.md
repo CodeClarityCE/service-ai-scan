@@ -104,11 +104,15 @@ with a `checkpoint` row in `ai_scan_finding_review` by the person who answered.
 Every probe offers only the report tool on its last turn, and reports early once its
 input reaches 96K tokens. A report the model cannot shape is retried once; a summary
 still too long (120 characters, 25 words for a verdict) is cut and marked
-`summaryFallback`. The record holds every model exchange, tool call and answer.
+`summaryFallback` (`summary-fallback` on the probe). Recon still missing a listener's edge
+slice gets one from the harness (`edge-fallback`); an edge slice's triage still missing a
+likelihood for some focus goes on without it (`focus-fallback`). The record holds every
+model exchange, tool call and answer.
 
 At a checkpoint the scan waits (`waiting_for_user`) with a row in
-`ai_scan_checkpoint`. The API checks and stores the answer, then hands the scan the
-`apply` step:
+`ai_scan_checkpoint`. The API checks and stores the answer (with a `suggested` or `typed`
+mark for each decided item, added entry `add:<i>`, note `guidance:<i>` and `redirect`), then
+queues the scan with the `apply` step next; admission resumes it when its endpoint has room:
 
 ```sh
 curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/checkpoints/$CHECKPOINT/answer" \

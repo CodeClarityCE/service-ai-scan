@@ -25,6 +25,13 @@ const (
 	OutcomeSkipped      = "skipped"
 )
 
+// Fallbacks the record names when a retry still broke a soft rule.
+const (
+	FallbackSummary = "summary-fallback"
+	FallbackEdge    = "edge-fallback"
+	FallbackFocus   = "focus-fallback"
+)
+
 // probeSpec is one probe to run.
 type probeSpec struct {
 	kind       string
@@ -35,8 +42,9 @@ type probeSpec struct {
 	pass       int
 	prompt     string
 	report     report
-	// soft adds problems that are retried once, then fixed by the stage (like a too-long summary).
-	soft func(value any) []string
+	// soft adds problems that are retried once, then left to the stage; softName is its fallback's name.
+	soft     func(value any) []string
+	softName string
 }
 
 // probeResult is how a probe ended.
@@ -45,7 +53,7 @@ type probeResult struct {
 	outcome      string
 	value        any
 	observations []Observation
-	// fallback is set when the retry still broke a soft rule; the stage fixes the items.
+	// fallback is set when the retry still broke a summary rule; the stage fixes the items.
 	fallback bool
 }
 
@@ -97,21 +105,21 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 	contextFull := false
 	usage := model.Usage{}
 
-	finish := func(outcome string, value any, obs []Observation, fallback bool, detail any) (probeResult, error) {
+	finish := func(outcome string, value any, obs []Observation, fallbacks []string, detail any) (probeResult, error) {
 		ms := e.Now().Sub(started).Milliseconds()
 		st.Observations = append(st.Observations, obs...)
 		data := map[string]any{
 			"probeId": id, "outcome": outcome, "report": value, "observations": obs, "usage": usage,
 			"malformedAttempts": malformed, "detail": detail,
 		}
-		if fallback {
-			data["fallback"] = "summary-fallback"
+		if len(fallbacks) > 0 {
+			data["fallback"] = strings.Join(fallbacks, ", ")
 		}
 		if err := e.append("probe.finished", data); err != nil {
 			return probeResult{}, err
 		}
 		log.WithFields(logrus.Fields{"outcome": outcome, "duration_ms": ms, "input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens}).Info("probe finished")
-		return probeResult{probe: id, outcome: outcome, value: value, observations: obs, fallback: fallback}, nil
+		return probeResult{probe: id, outcome: outcome, value: value, observations: obs, fallback: contains(fallbacks, FallbackSummary)}, nil
 	}
 
 	for turn := 1; turn <= limit+len(malformed); turn++ {
@@ -148,7 +156,7 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 			return probeResult{}, err
 		}
 		if turnErr != nil {
-			res, err := finish(OutcomeStopped, nil, nil, false, "stop requested")
+			res, err := finish(OutcomeStopped, nil, nil, nil, "stop requested")
 			if err != nil {
 				return res, err
 			}
@@ -187,14 +195,14 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 			if retry(map[string]any{"reason": "the endpoint could not read the response"}, true) {
 				continue
 			}
-			return finish(OutcomeMalformed, nil, nil, false, malformed[len(malformed)-1])
+			return finish(OutcomeMalformed, nil, nil, nil, malformed[len(malformed)-1])
 		}
 		if ex.StopReason == model.StopError {
-			return finish(OutcomeError, nil, nil, false, map[string]any{"status": ex.Status})
+			return finish(OutcomeError, nil, nil, nil, map[string]any{"status": ex.Status})
 		}
 		// Refusals are counted as the probe's outcome; no other model is asked.
 		if ex.StopReason == model.StopRefusal {
-			return finish(OutcomeRefused, nil, nil, false, ex.StopDetail)
+			return finish(OutcomeRefused, nil, nil, nil, ex.StopDetail)
 		}
 		var rep *model.Block
 		for i := range uses {
@@ -205,27 +213,35 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 		}
 		if rep != nil {
 			p := spec.report.parse(rep.Input)
-			soft := p.summaryErrors
+			var ruled []string
 			if len(p.errors) == 0 && spec.soft != nil {
-				soft = append(soft, spec.soft(p.value)...)
+				ruled = spec.soft(p.value)
 			}
+			soft := append(append([]string{}, p.summaryErrors...), ruled...)
 			if len(p.errors) > 0 {
 				if retry(map[string]any{"errors": p.errors}, false) {
 					continue
 				}
-				return finish(OutcomeMalformed, nil, nil, false, malformed[len(malformed)-1])
+				return finish(OutcomeMalformed, nil, nil, nil, malformed[len(malformed)-1])
 			}
 			if len(soft) > 0 && len(malformed) < MalformedRetries {
 				retry(map[string]any{"errors": soft}, false)
 				continue
 			}
-			return finish(outcomeOf(spec.report.tool.Name, p.value, p.observations), p.value, p.observations, len(soft) > 0, nil)
+			var fallbacks []string
+			if len(p.summaryErrors) > 0 {
+				fallbacks = append(fallbacks, FallbackSummary)
+			}
+			if len(ruled) > 0 {
+				fallbacks = append(fallbacks, spec.softName)
+			}
+			return finish(outcomeOf(spec.report.tool.Name, p.value, p.observations), p.value, p.observations, fallbacks, nil)
 		}
 		if len(uses) == 0 {
 			if retry(map[string]any{"reason": "ended with " + ex.StopReason + " and no report"}, false) {
 				continue
 			}
-			return finish(OutcomeMalformed, nil, nil, false, malformed[len(malformed)-1])
+			return finish(OutcomeMalformed, nil, nil, nil, malformed[len(malformed)-1])
 		}
 
 		messages = append(messages, model.Message{Role: "assistant", Content: ex.Content})
@@ -254,7 +270,7 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 			}
 		}
 	}
-	return finish(OutcomeTurnLimit, nil, nil, false, nil)
+	return finish(OutcomeTurnLimit, nil, nil, nil, nil)
 }
 
 // callTool runs a tool and records it; probe is "" when the pipeline itself calls.
