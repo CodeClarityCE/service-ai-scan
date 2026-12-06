@@ -19,18 +19,36 @@ removes the folders of scans whose row was deleted with their project or organiz
 
 ## Settings
 
-| Variable                        | Default                             | Meaning                                                     |
-| ------------------------------- | ----------------------------------- | ----------------------------------------------------------- |
-| `AI_SCAN_ENDPOINT`              | `fake`                              | `ollama`, or `fake` (scripted, for tests and the dev stack) |
-| `AI_SCAN_OLLAMA_BASE_URL`       |                                     | Ollama URL, for `ollama`                                    |
-| `AI_SCAN_OLLAMA_MODEL`          |                                     | Model tag, for `ollama`; it must set `num_ctx`              |
-| `AI_SCAN_OLLAMA_CONTEXT_LENGTH` | `131072`                            | At least 131072                                             |
-| `AI_SCAN_REPLICAS`              | `1`                                 | Scans that run at once; capped by the workers listening     |
-| `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                            |
-| `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                 |
-| `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                            |
-| `DOWNLOAD_PATH`                 | `/private`                          | Analysis checkouts, mounted read-only                       |
-| `AI_SCAN_EDGE_RULES`            | `/opt/ai-scan/edge-rules/edge.yaml` | Semgrep rules of the harness's edge scan (tools container)  |
+| Variable                        | Default                             | Meaning                                                              |
+| ------------------------------- | ----------------------------------- | -------------------------------------------------------------------- |
+| `AI_SCAN_ENDPOINT`              |                                     | Unset: each scan runs on its organization endpoint. `fake`: scripted |
+| `AI_SCAN_ALLOWED_PRIVATE_HOSTS` |                                     | Endpoint hosts allowed on private addresses, comma-separated         |
+| `AI_SCAN_REPLICAS`              | `1`                                 | Scans that run at once; capped by the workers listening              |
+| `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                                     |
+| `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                          |
+| `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                                     |
+| `DOWNLOAD_PATH`                 | `/private`                          | Analysis checkouts, mounted read-only                                |
+| `AI_SCAN_EDGE_RULES`            | `/opt/ai-scan/edge-rules/edge.yaml` | Semgrep rules of the harness's edge scan (tools container)           |
+
+## Endpoints
+
+Each organization adds its model endpoints in organization settings (`ai_scan_endpoint` rows,
+managed through the API). A scan freezes its endpoint's settings into `ai_scan.endpoint` when it
+starts, so edits apply to new scans only, and the record header pins them with the sampling
+settings fixed in code.
+
+- Preflight: on start and every 10 minutes the service checks every endpoint not removed, and
+  stores `status` (`ok` or `failing`), `status_error` and `checked_at` on the row. For Ollama it
+  calls `/api/version`, `/api/tags` (the tag must exist) and `/api/show` (`num_ctx` of at least
+  131072 and of the configured context length). The API's Verify and Test connection run the same
+  checks.
+- Admission: a queued scan starts only when its endpoint passed a check in the last minute; the
+  admitter checks it again first otherwise. Scans on a failing endpoint stay queued.
+- Private hosts: every connection to an endpoint checks the resolved address and refuses private,
+  loopback and link-local destinations (cloud metadata included) unless the URL's host is listed in
+  `AI_SCAN_ALLOWED_PRIVATE_HOSTS`. Proxies and redirects are not followed.
+- With `AI_SCAN_ENDPOINT=fake` every scan runs on the scripted endpoint and every endpoint row
+  counts as ready; the dev stack and CI use it.
 
 ## Companion pipeline
 
