@@ -358,8 +358,43 @@ func PassDecision(v View) Decision {
 	return d
 }
 
-// CheckDecision lists what is wrong with a decision for a view; empty means it can be applied.
-func CheckDecision(v View, d Decision) []string {
+// ServiceAnswer is who decided a checkpoint the service answered itself (unattended mode).
+const ServiceAnswer = "service"
+
+// CheckDecision lists what is wrong with a person's decision for a view; empty means it can be applied.
+func CheckDecision(v View, d Decision) []string { return checkDecision(v, d, true) }
+
+// markKeys lists the marks a decision needs: each item it decides, each added entry and note, a redirect.
+func markKeys(v View, d Decision) []string {
+	keys := append([]string{}, d.Remove...)
+	for _, c := range d.Change {
+		keys = append(keys, c.ID)
+	}
+	keys = append(keys, d.Accept...)
+	keys = append(keys, d.Reject...)
+	keys = append(keys, d.Accepted...)
+	keys = append(keys, d.Rejected...)
+	if d.Kind == CheckpointIteration && v.Hypothesis != "" {
+		keys = append(keys, v.Hypothesis)
+	}
+	var added []json.RawMessage
+	if len(d.Add) > 0 {
+		_ = json.Unmarshal(d.Add, &added)
+	}
+	for i := range added {
+		keys = append(keys, fmt.Sprintf("add:%d", i))
+	}
+	for i := range d.Guidance {
+		keys = append(keys, fmt.Sprintf("guidance:%d", i))
+	}
+	if d.Redirect != nil {
+		keys = append(keys, "redirect")
+	}
+	return keys
+}
+
+// checkDecision is CheckDecision; needMarks is false for the service's own answers.
+func checkDecision(v View, d Decision, needMarks bool) []string {
 	if d.Kind != v.Kind {
 		return []string{fmt.Sprintf("a %s checkpoint got a %s decision", v.Kind, d.Kind)}
 	}
@@ -468,12 +503,23 @@ func CheckDecision(v View, d Decision) []string {
 			errs = append(errs, "mark of "+id+" must be suggested or typed")
 		}
 	}
+	if !needMarks {
+		return errs
+	}
+	if d.Marks == nil {
+		return append(errs, "marks are required")
+	}
+	for _, k := range markKeys(v, d) {
+		if _, ok := d.Marks[k]; !ok {
+			errs = append(errs, "missing mark for "+k)
+		}
+	}
 	return errs
 }
 
 // apply applies a stored answer and moves the pipeline on.
 func (e *Engine) apply(st *State, a Answer) (Outcome, error) {
-	if errs := CheckDecision(a.View, a.Decision); len(errs) > 0 {
+	if errs := checkDecision(a.View, a.Decision, a.DecidedBy != ServiceAnswer); len(errs) > 0 {
 		return Outcome{}, UserError{"A checkpoint decision could not be applied: " + strings.Join(errs, "; ")}
 	}
 	d := a.Decision

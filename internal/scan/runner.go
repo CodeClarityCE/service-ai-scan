@@ -323,7 +323,7 @@ func (r *Runner) answer(ctx context.Context, scanID uuid.UUID, step Step) (*pipe
 	}
 	a := &pipeline.Answer{CheckpointID: cp.ID.String(), View: cp.View, Decision: *cp.Decision}
 	// A checkpoint nobody answered was answered by the service (unattended mode).
-	a.DecidedBy = "service"
+	a.DecidedBy = pipeline.ServiceAnswer
 	if cp.AnsweredBy != nil {
 		a.DecidedBy = cp.AnsweredBy.String()
 	}

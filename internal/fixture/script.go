@@ -275,7 +275,11 @@ func (d *Driver) Decide(v pipeline.View) pipeline.Decision {
 			}
 		}
 		dec.Add, _ = json.Marshal(add)
+		for i := range add {
+			dec.Marks[fmt.Sprintf("add:%d", i)] = "suggested"
+		}
 		dec.Guidance = append(dec.Guidance, guidance("slice", "S2", "The name parameter comes straight from the URL."))
+		dec.Marks["guidance:0"] = "typed"
 	case pipeline.CheckpointTriage:
 		for _, it := range v.Items {
 			dec.Marks[it.ID] = "suggested"

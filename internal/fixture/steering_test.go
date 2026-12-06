@@ -91,6 +91,7 @@ func TestAnAddedHypothesisIsIteratedAndShownInLaterCheckpointsWithItsID(t *testi
 		if v.Kind == pipeline.CheckpointTriage {
 			add := []pipeline.NewHypothesis{{SliceID: sliceTitled(v, usersTitle), AttackFocus: "xss", Reason: "The search page echoes the name back"}}
 			d.Add, _ = json.Marshal(add)
+			d.Marks["add:0"] = "typed"
 		}
 	})
 	var added string
@@ -129,6 +130,7 @@ func TestARedirectReplacesTheHypothesisAndTheNextPassUsesTheNewFocus(t *testing.
 			from = v.Hypothesis
 			d.Action, d.Marks[v.Hypothesis] = "redirect", "typed"
 			d.Redirect = &pipeline.Redirect{AttackFocus: "ssrf", Reason: "The admin router fetches a URL from the body"}
+			d.Marks["redirect"] = "typed"
 		}
 	})
 	var to string
@@ -173,6 +175,7 @@ func TestAGuidanceNoteReachesTheProbesOnItsTargetAsTheRecordShows(t *testing.T) 
 		if v.Kind == pipeline.CheckpointIteration && target == "" {
 			target = v.Hypothesis
 			d.Guidance = []pipeline.GuidanceInput{note("hypothesis", target, text)}
+			d.Marks["guidance:0"] = "typed"
 		}
 	})
 	notes := rec.of("guidance")
