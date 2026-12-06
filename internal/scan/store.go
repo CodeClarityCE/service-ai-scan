@@ -28,6 +28,8 @@ type Store interface {
 	Beat(ctx context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error)
 	// RequestStop asks a running scan to stop, keeping a reason already given.
 	RequestStop(ctx context.Context, id uuid.UUID, reason string) error
+	// AddCost adds to the scan's running cost and returns the new total.
+	AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error)
 	// SaveProgress appends the probe's duration when given, then rewrites the progress line.
 	SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Duration, pp PipelineProgress) error
 	// Claim takes the step for this worker: allowed when nobody claimed it yet or the last claim's
@@ -245,6 +247,13 @@ func (s *DBStore) SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Du
 		_, err = tx.NewUpdate().Model((*Scan)(nil)).Set("progress = ?", &p).Where("id = ?", id).Exec(ctx)
 		return err
 	})
+}
+
+func (s *DBStore) AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error) {
+	var total float64
+	err := s.DB.NewUpdate().Model((*Scan)(nil)).Set("cost_usd = cost_usd + ?", usd).
+		Where("id = ?", id).Returning("cost_usd").Scan(ctx, &total)
+	return total, err
 }
 
 func (s *DBStore) RequestStop(ctx context.Context, id uuid.UUID, reason string) error {

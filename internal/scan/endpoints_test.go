@@ -148,7 +148,7 @@ func TestEndpointForBuildsTheScansFrozenEndpoint(t *testing.T) {
 		"id": id.String(), "name": "Lab", "kind": "ollama", "model": "qwen4-35b-a3b-scan:128k",
 		"baseUrl": "http://ollama.lan:11434", "contextLength": float64(131072), "maxConcurrentScans": float64(1),
 	}}
-	ep, err := EndpointFor(loopbackPolicy())(sc)
+	ep, err := EndpointFor(loopbackPolicy(), nil)(sc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestEndpointForBuildsTheScansFrozenEndpoint(t *testing.T) {
 	if settings["id"] != id.String() || settings["name"] != "Lab" || settings["seed"] == nil {
 		t.Fatalf("settings %v", settings)
 	}
-	if _, err := EndpointFor(loopbackPolicy())(&Scan{}); err == nil {
+	if _, err := EndpointFor(loopbackPolicy(), nil)(&Scan{}); err == nil {
 		t.Fatal("a scan with no endpoint must not run")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/CodeClarityCE/service-ai-scan/internal/model"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
@@ -45,6 +46,9 @@ type stepRun struct {
 	kind    string
 	mark    time.Time
 	turns   int
+	// cost is the hosted scan's price table and cap (nil otherwise); spent is its running cost.
+	cost  *scanCost
+	spent float64
 }
 
 type stepKey struct{}
@@ -87,7 +91,7 @@ func (r *Runner) shouldStop(ctx context.Context, run *stepRun, b Beat) (bool, er
 // turnDone is called by every stage right after each model turn, before the exchange is written.
 // It returns errSuperseded (write nothing, return it) or errStopRequested (write the exchange,
 // end the probe, return it).
-func (r *Runner) turnDone(ctx context.Context) error {
+func (r *Runner) turnDone(ctx context.Context, u model.Usage) error {
 	run := stepOf(ctx)
 	if run == nil {
 		return nil
@@ -109,7 +113,7 @@ func (r *Runner) turnDone(ctx context.Context) error {
 	if stop {
 		return errStopRequested
 	}
-	return nil
+	return r.chargeTurn(ctx, run, u)
 }
 
 // stop is the stop step: wrap up the findings so far and end the scan stopped.

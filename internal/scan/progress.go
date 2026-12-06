@@ -21,6 +21,9 @@ type Progress struct {
 	EstimateMs     *int64 `json:"estimateMs,omitempty"`
 	// Hypothesis is the one the iteration passes are on.
 	Hypothesis *ProgressHypothesis `json:"hypothesis,omitempty"`
+	// CostUSD and CostCapUSD are set on hosted endpoints only.
+	CostUSD    *float64 `json:"costUsd,omitempty"`
+	CostCapUSD *float64 `json:"costCapUsd,omitempty"`
 }
 
 // ProgressHypothesis names a hypothesis on the progress line.
@@ -55,6 +58,10 @@ func buildProgress(sc *Scan, driverMs int64, now time.Time, pp PipelineProgress)
 			end = *sc.EndedOn
 		}
 		p.ElapsedMs = end.Sub(*sc.StartedOn).Milliseconds()
+	}
+	if c := costOf(sc); c != nil {
+		spent, limit := sc.CostUSD, c.cap
+		p.CostUSD, p.CostCapUSD = &spent, &limit
 	}
 	if pp.ProbesLeft != nil && len(sc.ProbeMs) > 0 {
 		est := median(sc.ProbeMs) * int64(*pp.ProbesLeft)

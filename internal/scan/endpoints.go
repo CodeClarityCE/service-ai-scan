@@ -10,6 +10,7 @@ import (
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
 	"github.com/CodeClarityCE/service-ai-scan/internal/netguard"
+	"github.com/CodeClarityCE/service-ai-scan/internal/secretkey"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/uptrace/bun"
@@ -32,6 +33,43 @@ type EndpointRow struct {
 	BaseURL       string    `bun:"base_url"`
 	ContextLength *int      `bun:"context_length"`
 }
+
+// endpointKeyRow holds an endpoint's sealed API key, read only to send a request.
+type endpointKeyRow struct {
+	bun.BaseModel `bun:"table:ai_scan_endpoint,alias:e"`
+
+	ID         uuid.UUID `bun:"id,pk,type:uuid"`
+	Ciphertext *string   `bun:"key_ciphertext"`
+	Nonce      *string   `bun:"key_nonce"`
+	KeyID      *string   `bun:"key_id"`
+}
+
+// ErrNoKey is the failure of a hosted endpoint whose key cannot be read or decrypted.
+var ErrNoKey = errors.New("the endpoint's API key cannot be read")
+
+// EndpointKey reads and decrypts an endpoint's API key on every call, so a replaced key is used at once.
+func (s *DBStore) EndpointKey(secrets []byte) func(ctx context.Context, id uuid.UUID) (string, error) {
+	return func(ctx context.Context, id uuid.UUID) (string, error) {
+		if secrets == nil {
+			return "", ErrNoKey
+		}
+		row := &endpointKeyRow{}
+		if err := s.DB.NewSelect().Model(row).Where("id = ?", id).Scan(ctx); err != nil {
+			return "", ErrNoKey
+		}
+		if row.Ciphertext == nil || row.Nonce == nil || row.KeyID == nil {
+			return "", ErrNoKey
+		}
+		key, err := secretkey.Decrypt(secrets, secretkey.Sealed{KeyID: *row.KeyID, Nonce: *row.Nonce, Ciphertext: *row.Ciphertext}, EndpointKeyContext(id))
+		if err != nil {
+			return "", ErrNoKey
+		}
+		return key, nil
+	}
+}
+
+// EndpointKeyContext binds a sealed key to its endpoint row, as the API seals it.
+func EndpointKeyContext(id uuid.UUID) string { return "ai_scan_endpoint.key:" + id.String() }
 
 // EndpointStore reads endpoint rows and stores their preflight results.
 type EndpointStore interface {
@@ -72,10 +110,30 @@ func (s *DBStore) SetEndpointStatus(ctx context.Context, id uuid.UUID, checkErr 
 	return err
 }
 
+// EndpointCheck runs the preflight of each endpoint kind through the private-host guard; key reads
+// a hosted endpoint's API key.
+func EndpointCheck(p netguard.Policy, key func(ctx context.Context, id uuid.UUID) (string, error)) func(ctx context.Context, e EndpointRow) error {
+	ollama := OllamaCheck(p)
+	return func(ctx context.Context, e EndpointRow) error {
+		if e.Kind != KindAnthropic {
+			return ollama(ctx, e)
+		}
+		a := &model.Anthropic{BaseURL: e.BaseURL, Model: e.Model, Client: netguard.Client(e.BaseURL, p),
+			Key: func(ctx context.Context) (string, error) { return key(ctx, e.ID) }}
+		return a.Check(ctx)
+	}
+}
+
+// Endpoint kinds.
+const (
+	KindOllama    = "ollama"
+	KindAnthropic = "anthropic"
+)
+
 // OllamaCheck runs the Ollama preflight through the private-host guard.
 func OllamaCheck(p netguard.Policy) func(ctx context.Context, e EndpointRow) error {
 	return func(ctx context.Context, e EndpointRow) error {
-		if e.Kind != "ollama" {
+		if e.Kind != KindOllama {
 			return fmt.Errorf("endpoint kind %s is not supported", e.Kind)
 		}
 		ctxLen := model.MinContextLength
@@ -164,33 +222,49 @@ func (p *Preflight) Run(ctx context.Context, every time.Duration) {
 	}
 }
 
+// ErrNoConsent is the failure of a hosted scan that pinned no consent at start.
+var ErrNoConsent = errUser{"The hosted endpoint has no recorded consent: an ADMIN must give it, then start the scan again."}
+
 // ErrNoEndpoint is the failure of a scan that has no endpoint settings to run with.
 var ErrNoEndpoint = errUser{"The scan has no model endpoint: start it again on an endpoint."}
 
-// EndpointFor builds the endpoint a scan runs on from the settings it froze at start.
-func EndpointFor(p netguard.Policy) func(sc *Scan) (model.Endpoint, error) {
+// EndpointFor builds the endpoint a scan runs on from the settings it froze at start. A hosted
+// endpoint's key is never frozen: key reads it from the endpoint row at every request.
+func EndpointFor(p netguard.Policy, key func(ctx context.Context, id uuid.UUID) (string, error)) func(sc *Scan) (model.Endpoint, error) {
 	return func(sc *Scan) (model.Endpoint, error) {
 		f := sc.Endpoint
 		kind, _ := f["kind"].(string)
 		if f == nil || kind == "" {
 			return nil, ErrNoEndpoint
 		}
-		if kind != "ollama" {
-			return nil, errors.New("endpoint kind " + kind + " is not supported")
-		}
 		base, _ := f["baseUrl"].(string)
 		tag, _ := f["model"].(string)
-		ctxLen := model.MinContextLength
-		if n, ok := f["contextLength"].(float64); ok && int(n) > ctxLen {
-			ctxLen = int(n)
-		}
 		pinned := map[string]any{}
-		for _, k := range []string{"id", "name", "maxConcurrentScans"} {
+		for _, k := range []string{"id", "name", "maxConcurrentScans", "priceTable", "maxCostPerScanUsd", "consentId"} {
 			if v, ok := f[k]; ok {
 				pinned[k] = v
 			}
 		}
-		return &model.Ollama{BaseURL: base, Model: tag, ContextLength: ctxLen, Pinned: pinned, Client: chatClient(base, p)}, nil
+		switch kind {
+		case KindOllama:
+			ctxLen := model.MinContextLength
+			if n, ok := f["contextLength"].(float64); ok && int(n) > ctxLen {
+				ctxLen = int(n)
+			}
+			return &model.Ollama{BaseURL: base, Model: tag, ContextLength: ctxLen, Pinned: pinned, Client: chatClient(base, p)}, nil
+		case KindAnthropic:
+			if sc.EndpointID == nil || costOf(sc) == nil {
+				return nil, errUser{"The scan's hosted endpoint has no price table or cost cap: start it again."}
+			}
+			// Source goes to a hosted provider only under a consent the API pinned at start.
+			if c, _ := f["consentId"].(string); c == "" {
+				return nil, ErrNoConsent
+			}
+			id := *sc.EndpointID
+			return &model.Anthropic{BaseURL: base, Model: tag, Pinned: pinned, Client: chatClient(base, p),
+				Key: func(ctx context.Context) (string, error) { return key(ctx, id) }}, nil
+		}
+		return nil, errors.New("endpoint kind " + kind + " is not supported")
 	}
 }
 
