@@ -149,11 +149,12 @@ func missingEdgeFiles(slices []Slice, listeners []string) []string {
 	return out
 }
 
-// coverage flags inventory items and registering files no slice starts from.
+// coverage flags inventory items, registering files and entry points of slices past the ceiling
+// that no triaged slice starts from.
 func coverage(st *State, registrations []string) []Gap {
 	inSlice := func(file string) bool {
 		for _, s := range st.Slices {
-			if contains(s.EntryPoints, file) {
+			if s.Active() && contains(s.EntryPoints, file) {
 				return true
 			}
 		}
@@ -176,6 +177,13 @@ func coverage(st *State, registrations []string) []Gap {
 	for _, f := range registrations {
 		if !inventory[f] {
 			add(f, "route", "semgrep")
+		}
+	}
+	for _, s := range st.Slices {
+		if !s.Kept {
+			for _, f := range s.EntryPoints {
+				add(f, s.Kind, GapCeiling)
+			}
 		}
 	}
 	return gaps

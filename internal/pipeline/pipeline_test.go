@@ -91,7 +91,11 @@ func TestReconKeepsThirtyHandlerSlicesAndAddsTheMissingEdgeSlice(t *testing.T) {
 	if edge.Kind != "edge" || edge.Title != "Edge: src/a.ts" || edge.Source != "harness" || !edge.Active() {
 		t.Fatalf("edge slice %+v", edge)
 	}
-	if out.Wait == nil || out.Wait.Kind != CheckpointRecon || len(out.Wait.Items) != 33 {
+	// The two slices past the ceiling are listed as coverage gaps, with nothing suggested.
+	if len(st.Coverage) != 2 || st.Coverage[0].File != "src/r31.ts" || st.Coverage[1].File != "src/r32.ts" || st.Coverage[0].Source != "ceiling" {
+		t.Fatalf("coverage %+v", st.Coverage)
+	}
+	if out.Wait == nil || out.Wait.Kind != CheckpointRecon || len(out.Wait.Items) != 35 || out.Wait.Items[34].Suggestion != nil {
 		t.Fatalf("outcome %+v", out)
 	}
 }

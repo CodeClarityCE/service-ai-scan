@@ -83,6 +83,9 @@ type EntryPoint struct {
 	Description string `json:"description"`
 }
 
+// GapCeiling is the source of a gap left by a slice past the slice ceiling.
+const GapCeiling = "ceiling"
+
 // Gap is an entry point no slice covers, flagged at the recon checkpoint.
 type Gap struct {
 	Key    string `json:"key"`

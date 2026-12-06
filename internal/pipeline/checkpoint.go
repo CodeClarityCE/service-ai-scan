@@ -252,11 +252,17 @@ func buildView(st *State, kind string) View {
 			v.Items = append(v.Items, sliceItem(s))
 		}
 		for _, g := range st.Coverage {
-			v.Items = append(v.Items, Item{
+			it := Item{
 				ID: g.Key, Type: "gap", Summary: cutSummary(fmt.Sprintf("%s in %s is in no slice", g.Kind, g.File)),
 				EntryPoints: g.File, Kind: g.Kind,
 				Suggestion: &Suggestion{Action: "add", Rule: "entry point in no slice (" + g.Source + ")"},
-			})
+			}
+			// A slice past the ceiling was left out on purpose, so adding it back is not suggested.
+			if g.Source == GapCeiling {
+				it.Summary = cutSummary(fmt.Sprintf("%s in %s is past the slice ceiling", g.Kind, g.File))
+				it.Suggestion = nil
+			}
+			v.Items = append(v.Items, it)
 		}
 	case CheckpointTriage:
 		chosen, _ := pick(st, nil, nil)
