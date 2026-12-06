@@ -418,7 +418,7 @@ func (e *Engine) pass(ctx context.Context, st *State, step Step) (Outcome, error
 		for i, r := range rep.Findings {
 			f := Finding{
 				Key: e.nextFinding(st), RecordID: fmt.Sprintf("%s-F%d", res.probe, i+1), Probe: res.probe,
-				Slice: h.Slice, Hypothesis: h.Key, File: r.File, StartLine: r.StartLine, EndLine: r.EndLine,
+				Slice: h.Slice, Hypothesis: h.Key, Pass: step.Pass, File: r.File, StartLine: r.StartLine, EndLine: r.EndLine,
 				Focus: r.AttackFocus, CWE: r.CWE, OWASP: r.OWASP, Severity: r.Severity, Confidence: r.Confidence,
 				Summary: r.Summary, Explanation: r.Explanation, SourceToSink: r.SourceToSink, Citations: r.Citations,
 			}
