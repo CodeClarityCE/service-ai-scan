@@ -11,10 +11,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/record"
 	"github.com/sirupsen/logrus"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -216,5 +218,21 @@ func TestHostedScanWithoutAPinnedConsentFailsBeforeSendingAnything(t *testing.T)
 	sc := d.get(t)
 	if sc.Status != StatusFailed || sc.FailureReason == nil || !strings.Contains(*sc.FailureReason, "consent") || len(stub.turns()) != 0 {
 		t.Fatalf("scan %s, reason %v, turns %d", sc.Status, sc.FailureReason, len(stub.turns()))
+	}
+}
+
+func TestHostedScanPinsItsConsentInTheRecordHeader(t *testing.T) {
+	d, _, _ := hostedHarness(t, 3.5)
+	d.admit(t)
+	d.run(t)
+	sc := d.get(t)
+	want, _ := sc.Endpoint["consentId"].(string)
+	rec, err := record.Read(filepath.Join(ScanDir(d.runner.RecordsDir, sc.OrganizationID, d.scan), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint, _ := rec.Header["endpoint"].(map[string]any)
+	if want == "" || endpoint["consentId"] != want {
+		t.Fatalf("header endpoint %v, want consentId %q", endpoint, want)
 	}
 }
