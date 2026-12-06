@@ -234,3 +234,25 @@ func TestFailuresAndServiceStopsAreAudited(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestTokensAddUpAndOutliveTheProgressRewrite(t *testing.T) {
+	s := testStore(t)
+	id := uuid.New()
+	if _, err := s.DB.Exec(`INSERT INTO ai_scan (id, mode, status, created_on, started_on, "organizationId", "projectId")
+		VALUES (?, 'companion', 'running', now(), now(), ?, ?)`, id, uuid.New(), uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, u := range [][2]int{{1000, 20}, {3000, 40}} {
+		if err := s.AddTokens(ctx, id, u[0], u[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveProgress(ctx, id, nil, PipelineProgress{}); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := s.Get(ctx, id)
+	if sc.Progress == nil || sc.Progress.InputTokens != 4000 || sc.Progress.OutputTokens != 60 {
+		t.Fatalf("progress %+v", sc.Progress)
+	}
+}

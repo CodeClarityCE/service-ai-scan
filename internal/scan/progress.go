@@ -24,6 +24,9 @@ type Progress struct {
 	// CostUSD and CostCapUSD are set on hosted endpoints only.
 	CostUSD    *float64 `json:"costUsd,omitempty"`
 	CostCapUSD *float64 `json:"costCapUsd,omitempty"`
+	// InputTokens and OutputTokens add up every model turn of the scan.
+	InputTokens  int `json:"inputTokens"`
+	OutputTokens int `json:"outputTokens"`
 }
 
 // ProgressHypothesis names a hypothesis on the progress line.
@@ -51,6 +54,9 @@ func buildProgress(sc *Scan, driverMs int64, now time.Time, pp PipelineProgress)
 	}
 	if sc.Stage != nil {
 		p.Stage = *sc.Stage
+	}
+	if sc.Progress != nil {
+		p.InputTokens, p.OutputTokens = sc.Progress.InputTokens, sc.Progress.OutputTokens
 	}
 	if sc.StartedOn != nil {
 		end := now

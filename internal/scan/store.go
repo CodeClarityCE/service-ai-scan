@@ -30,6 +30,8 @@ type Store interface {
 	RequestStop(ctx context.Context, id uuid.UUID, reason string) error
 	// AddCost adds to the scan's running cost and returns the new total.
 	AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error)
+	// AddTokens adds one model turn's tokens to the progress line.
+	AddTokens(ctx context.Context, id uuid.UUID, input, output int) error
 	// SaveProgress appends the probe's duration when given, then rewrites the progress line.
 	SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Duration, pp PipelineProgress) error
 	// Claim takes the step for this worker: allowed when nobody claimed it yet or the last claim's
@@ -246,6 +248,15 @@ func (s *DBStore) SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Du
 		_, err = tx.NewUpdate().Model((*Scan)(nil)).Set("progress = ?", &p).Where("id = ?", id).Exec(ctx)
 		return err
 	})
+}
+
+func (s *DBStore) AddTokens(ctx context.Context, id uuid.UUID, input, output int) error {
+	_, err := s.DB.NewUpdate().Model((*Scan)(nil)).
+		Set(`progress = COALESCE(progress, '{}'::jsonb) || jsonb_build_object(
+			'inputTokens', COALESCE((progress->>'inputTokens')::bigint, 0) + ?,
+			'outputTokens', COALESCE((progress->>'outputTokens')::bigint, 0) + ?)`, input, output).
+		Where("id = ?", id).Exec(ctx)
+	return err
 }
 
 func (s *DBStore) AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error) {

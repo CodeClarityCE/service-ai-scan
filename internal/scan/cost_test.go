@@ -131,6 +131,10 @@ func TestHostedScanStopsAtItsCostCapAndUsesAReplacedKeyAtTheNextRequest(t *testi
 	if sc.Progress == nil || sc.Progress.CostUSD == nil || *sc.Progress.CostUSD != 4 || sc.Progress.CostCapUSD == nil || *sc.Progress.CostCapUSD != 3.5 {
 		t.Fatalf("progress %+v", sc.Progress)
 	}
+	// Each stub turn reports 50,000 output tokens.
+	if sc.Progress.OutputTokens != 200000 || sc.Progress.InputTokens != 0 {
+		t.Fatalf("tokens %d in, %d out", sc.Progress.InputTokens, sc.Progress.OutputTokens)
+	}
 	logs := d.logs.String()
 	if strings.Contains(logs, "sk-ant-") {
 		t.Fatal("a key reached the logs")
