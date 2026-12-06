@@ -105,7 +105,8 @@ func TestFakeScanRunsToFinished(t *testing.T) {
 	if s.Status != StatusFinished || s.StepSeq != 4 {
 		t.Fatalf("scan ended %s at seq %d", s.Status, s.StepSeq)
 	}
-	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, h.scan.String(), "record"))
+	// Records sit under their organization, so a sweep can drop a whole organization.
+	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, s.OrganizationID.String(), h.scan.String(), "record"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,4 +180,69 @@ func TestProbeStopsAtTurnLimit(t *testing.T) {
 	if h.store.scans[h.scan].Status != StatusFinished {
 		t.Fatal("a probe at its turn limit still ends")
 	}
+}
+
+// quietLogs fails when a log line is a warning or worse.
+func quietLogs(t *testing.T, logs string) {
+	t.Helper()
+	for _, l := range []string{`"level":"warning"`, `"level":"error"`} {
+		if strings.Contains(logs, l) {
+			t.Fatalf("expected no warnings or errors, got:\n%s", logs)
+		}
+	}
+}
+
+func TestStepEndsQuietlyWhenScanIsDeletedMidProbe(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(req model.Request, i int) ([]model.Block, string) {
+		// The project is deleted while the model is thinking.
+		h.store.remove(h.scan)
+		return readsTheSecret(req, i)
+	})
+	org := h.store.scans[h.scan].OrganizationID
+	h.drain(t)
+	if len(h.fake.Requests()) != 1 {
+		t.Fatalf("got %d model turns after the scan was deleted", len(h.fake.Requests()))
+	}
+	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, org.String(), h.scan.String(), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(rec.Events); n != 1 || rec.Events[0].Type != "probe.started" {
+		t.Fatalf("record got writes after the scan was deleted: %v", rec.Events)
+	}
+	quietLogs(t, h.logs.String())
+}
+
+func TestStepEndsQuietlyWhenScanIsDeletedBeforeItRuns(t *testing.T) {
+	h := newHarness(t, readsTheSecret)
+	if _, err := h.store.Admit(context.Background(), 1, h.runner.Publish); err != nil {
+		t.Fatal(err)
+	}
+	h.store.remove(h.scan)
+	h.drain(t)
+	entries, _ := os.ReadDir(h.runner.RecordsDir)
+	if len(entries) != 0 {
+		t.Fatalf("a deleted scan got a records folder: %v", entries)
+	}
+	quietLogs(t, h.logs.String())
+}
+
+func TestFailingStepEndsQuietlyWhenScanIsDeleted(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(model.Request, int) ([]model.Block, string) {
+		// The endpoint errors after the project was deleted.
+		h.store.remove(h.scan)
+		return nil, ""
+	})
+	org := h.store.scans[h.scan].OrganizationID
+	h.drain(t)
+	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, org.String(), h.scan.String(), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(rec.Events); n != 1 {
+		t.Fatalf("record got writes after the scan was deleted: %v", rec.Events)
+	}
+	quietLogs(t, h.logs.String())
 }
