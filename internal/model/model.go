@@ -12,6 +12,8 @@ const (
 	BlockToolUse    = "tool_use"
 	BlockToolResult = "tool_result"
 	BlockReasoning  = "reasoning"
+	// BlockRedactedReasoning is reasoning the endpoint sent encrypted; Text holds its opaque data.
+	BlockRedactedReasoning = "redacted_reasoning"
 )
 
 // Block is one piece of a message; which fields are set depends on Type.
@@ -24,6 +26,8 @@ type Block struct {
 	ToolUseID string          `json:"toolUseId,omitempty"`
 	Content   string          `json:"content,omitempty"`
 	IsError   bool            `json:"isError,omitempty"`
+	// Signature is the endpoint's seal on a reasoning block, sent back unchanged.
+	Signature string `json:"signature,omitempty"`
 }
 
 // Message is one turn of the conversation.
@@ -50,6 +54,9 @@ type Request struct {
 type Usage struct {
 	InputTokens  int `json:"inputTokens"`
 	OutputTokens int `json:"outputTokens"`
+	// Of InputTokens, the ones written to and read from the prompt cache.
+	CacheWriteTokens int `json:"cacheWriteTokens,omitempty"`
+	CacheReadTokens  int `json:"cacheReadTokens,omitempty"`
 }
 
 // Stop reasons, normalised across endpoints.
@@ -59,6 +66,7 @@ const (
 	StopMaxTokens = "max_tokens"
 	StopMalformed = "malformed"
 	StopError     = "error"
+	StopRefusal   = "refusal"
 )
 
 // Exchange is one request and its answer, as written to the record.

@@ -31,13 +31,19 @@ type Engine struct {
 	Prompts  Prompts
 	Now      func() time.Time
 	Log      logrus.FieldLogger
-	// TurnDone is called after every model turn, before the exchange is recorded. An error wrapping
-	// ErrStopped ends the probe after recording it; any other error ends the step at once.
-	TurnDone func() error
+	// TurnDone is called after every model turn with its usage, before the exchange is recorded. An
+	// error wrapping ErrStopped ends the probe after recording it; any other error ends the step at once.
+	TurnDone func(usage model.Usage) error
+	// BeforeProbe is called before each probe starts. An error wrapping ErrStopped ends the step for a
+	// stop; ErrSkipProbe skips the probe; any other error ends the step at once.
+	BeforeProbe func() error
 }
 
 // ErrStopped is wrapped by TurnDone's error when the scan must stop.
 var ErrStopped = errors.New("scan stop requested")
+
+// ErrSkipProbe is BeforeProbe's answer when a probe must not run, like a merge past the cost cap.
+var ErrSkipProbe = errors.New("probe skipped")
 
 // Outcome is what a step leads to: a next step, a checkpoint to wait at, or the end.
 type Outcome struct {

@@ -21,6 +21,8 @@ const (
 	OutcomeTurnLimit    = "turn-limit"
 	OutcomeStopped      = "stopped"
 	OutcomeObservations = "observations"
+	OutcomeRefused      = "refused"
+	OutcomeSkipped      = "skipped"
 )
 
 // probeSpec is one probe to run.
@@ -60,6 +62,14 @@ func (e UserError) Error() string { return e.Msg }
 
 // runProbe runs one model conversation with the read-only tools until its report tool is called.
 func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probeResult, error) {
+	if e.BeforeProbe != nil {
+		if err := e.BeforeProbe(); errors.Is(err, ErrSkipProbe) {
+			e.Log.WithField("probe_kind", spec.kind).Info("probe skipped")
+			return probeResult{outcome: OutcomeSkipped}, e.append("probe.skipped", map[string]any{"kind": spec.kind, "reason": "cost-cap"})
+		} else if err != nil {
+			return probeResult{}, err
+		}
+	}
 	st.ProbeCount++
 	id := fmt.Sprintf("P%d", st.ProbeCount)
 	log := e.Log.WithFields(logrus.Fields{"probe_id": id, "probe_kind": spec.kind})
@@ -123,13 +133,15 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 		}
 		var turnErr error
 		if e.TurnDone != nil {
-			turnErr = e.TurnDone()
+			turnErr = e.TurnDone(ex.Usage)
 		}
 		if turnErr != nil && !errors.Is(turnErr, ErrStopped) {
 			return probeResult{}, turnErr
 		}
 		usage.InputTokens += ex.Usage.InputTokens
 		usage.OutputTokens += ex.Usage.OutputTokens
+		usage.CacheWriteTokens += ex.Usage.CacheWriteTokens
+		usage.CacheReadTokens += ex.Usage.CacheReadTokens
 		if err := e.append("model.exchange", map[string]any{
 			"probeId": id, "turn": turn, "requestSha256": reqSHA, "toolsSha256": toolsSHA, "exchange": ex,
 		}); err != nil {
@@ -179,6 +191,10 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 		}
 		if ex.StopReason == model.StopError {
 			return finish(OutcomeError, nil, nil, false, map[string]any{"status": ex.Status})
+		}
+		// Refusals are counted as the probe's outcome; no other model is asked.
+		if ex.StopReason == model.StopRefusal {
+			return finish(OutcomeRefused, nil, nil, false, ex.StopDetail)
 		}
 		var rep *model.Block
 		for i := range uses {

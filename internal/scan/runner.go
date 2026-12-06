@@ -130,7 +130,7 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	}
 	kind := sc.NextStep.Kind
 	started := r.Now()
-	run := &stepRun{scan: sc.ID, seq: msg.Seq, attempt: attempt, kind: kind, mark: started}
+	run := &stepRun{scan: sc.ID, seq: msg.Seq, attempt: attempt, kind: kind, mark: started, cost: costOf(sc), spent: sc.CostUSD}
 	if attempt > 1 {
 		// The events since the last step's end belong to a cut-off attempt; the step reruns from its start.
 		log.WithField("attempt", attempt).Info("step resumed after a lost worker")
@@ -252,8 +252,9 @@ func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (
 	}
 	return &pipeline.Engine{
 		Endpoint: endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
-		TurnDone: func() error {
-			err := r.turnDone(ctx)
+		BeforeProbe: func() error { return r.beforeProbe(ctx) },
+		TurnDone: func(u model.Usage) error {
+			err := r.turnDone(ctx, u)
 			if errors.Is(err, errStopRequested) {
 				return fmt.Errorf("%w: %w", pipeline.ErrStopped, err)
 			}

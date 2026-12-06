@@ -185,8 +185,14 @@ func runWorker(ctx context.Context) error {
 	broker := &queue.Broker{URL: base.ConfigSvc.AMQP.URL, Log: log}
 	defer broker.Close()
 	store := &scan.DBStore{DB: base.DB.CodeClarity, Now: time.Now}
+	// Without the secrets key, hosted endpoints fail their checks and scans; Ollama is unaffected.
+	secrets, err := secretkey.Load(os.Getenv)
+	if err != nil {
+		log.WithError(err).Warn("hosted endpoint keys cannot be decrypted")
+	}
+	endpointKey := store.EndpointKey(secrets)
 	runner := &scan.Runner{
-		Store: store, EndpointFor: scan.EndpointFor(policy), Tools: toolsClient,
+		Store: store, EndpointFor: scan.EndpointFor(policy, endpointKey), Tools: toolsClient,
 		RecordsDir:   env("AI_SCAN_RECORDS_DIR", "/records"),
 		ScratchDir:   env("AI_SCAN_SCRATCH_DIR", "/scratch"),
 		DownloadPath: env("DOWNLOAD_PATH", "/private"),
@@ -197,7 +203,7 @@ func runWorker(ctx context.Context) error {
 		}),
 		PipelineProgress: scan.PipelineCounts,
 	}
-	preflight := &scan.Preflight{Store: store, Check: scan.OllamaCheck(policy), Log: log, Now: time.Now, RecheckAfter: time.Minute}
+	preflight := &scan.Preflight{Store: store, Check: scan.EndpointCheck(policy, endpointKey), Log: log, Now: time.Now, RecheckAfter: time.Minute}
 	admitter := &scan.Admitter{
 		Store: store, Endpoints: store, Preflight: preflight, Publish: broker.Publish, Log: log,
 		Replicas: replicas, Consumers: broker.Consumers, Now: time.Now,

@@ -102,6 +102,13 @@ func (m *memStore) Beat(_ context.Context, id uuid.UUID, seq, attempt int, elaps
 	return Beat{StopRequested: s.StopRequested, RunningMs: s.RunningMs}, nil
 }
 
+func (m *memStore) AddCost(_ context.Context, id uuid.UUID, usd float64) (float64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scans[id].CostUSD += usd
+	return m.scans[id].CostUSD, nil
+}
+
 func (m *memStore) RequestStop(_ context.Context, id uuid.UUID, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

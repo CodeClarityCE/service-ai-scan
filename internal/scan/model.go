@@ -62,6 +62,8 @@ type Scan struct {
 	Progress *Progress `bun:"progress,type:jsonb"`
 	// RecordDeletedAt is when the reaper deleted the record and source archive; the rows stay.
 	RecordDeletedAt *time.Time `bun:"record_deleted_at"`
+	// CostUSD is what a hosted scan has spent so far, from the price table frozen at start.
+	CostUSD float64 `bun:"cost_usd"`
 	// Pipeline is the pipeline's state between steps (pipeline.State as JSON).
 	Pipeline json.RawMessage `bun:"pipeline,type:jsonb,nullzero"`
 }

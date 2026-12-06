@@ -37,6 +37,9 @@ var schema = []string{
 	// Organization endpoints (see api AddAiScanEndpoints).
 	`CREATE TABLE "ai_scan_endpoint" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "name" character varying(100) NOT NULL, "kind" character varying(20) NOT NULL, "model" character varying(200) NOT NULL, "base_url" character varying(500) NOT NULL, "context_length" integer, "max_concurrent_scans" integer NOT NULL DEFAULT '1', "status" character varying(20) NOT NULL DEFAULT 'unchecked', "status_error" character varying(500), "checked_at" TIMESTAMP WITH TIME ZONE, "removed" boolean NOT NULL DEFAULT false, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "organizationId" uuid NOT NULL, PRIMARY KEY ("id"))`,
 	`ALTER TABLE "ai_scan" ADD "endpointId" uuid REFERENCES "ai_scan_endpoint"("id") ON DELETE SET NULL`,
+	// Hosted endpoints and scan cost (see api AddAnthropicAiScanEndpoints).
+	`ALTER TABLE "ai_scan_endpoint" ADD "price_table" jsonb, ADD "max_cost_per_scan_usd" double precision, ADD "key_ciphertext" text, ADD "key_nonce" character varying(32), ADD "key_id" character varying(32), ADD "key_last4" character varying(4)`,
+	`ALTER TABLE "ai_scan" ADD "cost_usd" double precision NOT NULL DEFAULT 0`,
 	// Record retention (see api AddAiScanRecordDeletedAt).
 	`ALTER TABLE "ai_scan" ADD "record_deleted_at" TIMESTAMP WITH TIME ZONE`,
 	// In-app notifications (see api CreateCodeclarityBetaBaseline).
