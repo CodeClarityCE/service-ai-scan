@@ -142,8 +142,13 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 			}
 			return res, turnErr
 		}
-		log.WithFields(logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
-			"input_tokens": ex.Usage.InputTokens, "output_tokens": ex.Usage.OutputTokens}).Info("model turn")
+		fields := logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
+			"input_tokens": ex.Usage.InputTokens, "output_tokens": ex.Usage.OutputTokens}
+		if ex.StopReason == model.StopError {
+			// Endpoints already cut it to status plus 200 characters.
+			fields["model_error"] = ex.StopDetail
+		}
+		log.WithFields(fields).Info("model turn")
 
 		var uses []model.Block
 		for _, b := range ex.Content {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -23,8 +24,10 @@ import (
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
 	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/queue"
+	"github.com/CodeClarityCE/service-ai-scan/internal/records"
 	"github.com/CodeClarityCE/service-ai-scan/internal/replay"
 	"github.com/CodeClarityCE/service-ai-scan/internal/scan"
+	"github.com/CodeClarityCE/service-ai-scan/internal/secretkey"
 	"github.com/CodeClarityCE/service-ai-scan/internal/source"
 	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
 )
@@ -204,13 +207,41 @@ func runWorker(ctx context.Context) error {
 		Replicas: replicas, Consumers: broker.Consumers, CheckEvery: 10 * time.Minute, Now: time.Now,
 	}
 	go admitter.Run(ctx, 5*time.Second)
-	reaper := &scan.Reaper{Store: store, RecordsDir: runner.RecordsDir, Log: log}
+	retentionDays := scan.RetentionDays(os.Getenv("AI_SCAN_RECORD_RETENTION_DAYS"), log)
+	reaper := &scan.Reaper{
+		Store: store, RecordsDir: runner.RecordsDir, Log: log,
+		Retention: time.Duration(retentionDays) * 24 * time.Hour, Now: time.Now,
+	}
 	go reaper.Run(ctx, time.Minute)
+	serveRecords(ctx, store, runner.RecordsDir, log)
 	heartbeats := &scan.HeartbeatReaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
 	go heartbeats.Run(ctx, 30*time.Second)
 	log.WithField("replicas", replicas).Info("worker started")
 	queue.Consume(ctx, base.ConfigSvc.AMQP.URL, log, runner.Handle)
 	return nil
+}
+
+// serveRecords streams records to the API on the internal network; with no secrets key it stays off.
+func serveRecords(ctx context.Context, store records.Scans, dir string, log logrus.FieldLogger) {
+	key, err := secretkey.Load(os.Getenv)
+	if err != nil {
+		log.WithError(err).Warn("record downloads are off")
+		return
+	}
+	srv := &http.Server{
+		Addr:              env("AI_SCAN_RECORDS_ADDR", ":8090"),
+		Handler:           &records.Server{Store: store, RecordsDir: dir, Key: key, Log: log, Now: time.Now},
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		_ = srv.Close()
+	}()
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.WithError(err).Error("record server stopped")
+		}
+	}()
 }
 
 // runReplay replays one scan record and prints what it fed back; the exit code says whether it matched.
