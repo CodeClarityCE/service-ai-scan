@@ -170,3 +170,27 @@ func TestReplayRefusesAnAbandonedAttemptWithNoStart(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestReplayReproducesAScanStoppedAtACheckpoint(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "record")
+	// Stopped at the first iteration checkpoint, so the wrap-up ends a hypothesis and merges.
+	if err := fixture.Write(context.Background(), "../../testdata/fixture-app", dir, 3); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), dir, false)
+	if err != nil {
+		t.Fatalf("replay of a stopped scan: %v", err)
+	}
+	if rep.Checkpoints != 2 || rep.Exchanges == 0 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+func TestReplayRefusesAProbeCutShortByAStop(t *testing.T) {
+	dir := rewrite(t, filepath.Join(records, "companion"), "probe.finished", func(d map[string]any) {
+		d["outcome"] = "stopped"
+	})
+	if _, err := Run(context.Background(), dir, false); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("got %v", err)
+	}
+}

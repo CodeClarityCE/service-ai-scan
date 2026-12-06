@@ -134,8 +134,10 @@ hypothesis) and no finding reviewed. No suggestion is applied. The rows have no
 `service-ai-scan replay <record>` runs the pipeline again on a record's model
 responses, tool results and answers, and fails when it produces different events. It
 also fails when a prompt or tool schema changed since the record was made; pass
-`--allow-prompt-drift` to replay anyway. Records with an abandoned step, a stop or a
-failure are refused.
+`--allow-prompt-drift` to replay anyway. An abandoned step's cut-off attempt is skipped
+(its `step.abandoned` says where it began), and a scan stopped at a checkpoint replays up
+to it and then its wrap-up. Records of a failure, of a probe cut short by a stop or the
+cost cap, or of a stop between steps are refused or fail to match.
 
 `make fixtures` regenerates `testdata/records/` by scanning `testdata/fixture-app`
 with a scripted model; run it after an intended prompt or pipeline change, and commit
