@@ -62,6 +62,10 @@ settings fixed in code.
   checks.
 - Admission: a queued scan starts only when its endpoint passed a check in the last minute; the
   admitter checks it again first otherwise. Scans on a failing endpoint stay queued.
+- Capacity: the oldest queued scan whose endpoint has room starts first, so a scan on a free
+  endpoint passes older ones on a full endpoint. Ollama endpoints share capacity per normalized
+  base URL across organizations, at the smallest `max_concurrent_scans` among their rows; other
+  kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not.
 - Private hosts: every connection to an endpoint checks the resolved address and refuses private,
   loopback and link-local destinations (cloud metadata included) unless the URL's host is listed in
   `AI_SCAN_ALLOWED_PRIVATE_HOSTS`. Proxies and redirects are not followed.
