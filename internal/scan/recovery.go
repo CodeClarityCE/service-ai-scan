@@ -49,6 +49,8 @@ type stepRun struct {
 	// cost is the hosted scan's price table and cap (nil otherwise); spent is its running cost.
 	cost  *scanCost
 	spent float64
+	// events counts the record's events once the step opened it.
+	events func() int
 }
 
 type stepKey struct{}

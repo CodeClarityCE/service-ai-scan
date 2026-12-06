@@ -56,7 +56,29 @@ type answerEvent struct {
 
 // unsupported events come from the runner, not the pipeline: replay takes finished records only.
 var unsupported = map[string]string{
-	"step.abandoned": "a step was cut off and rerun", "scan.stopped": "the scan was stopped", "scan.failed": "the scan failed",
+	"scan.stopped": "the scan was stopped", "scan.failed": "the scan failed",
+}
+
+// withoutAbandoned drops each cut-off attempt's events and the runner's step.abandoned marker,
+// leaving the events of the steps that completed.
+func withoutAbandoned(events []record.Event) ([]record.Event, error) {
+	var kept []record.Event
+	for _, e := range events {
+		if e.Type != "step.abandoned" {
+			kept = append(kept, e)
+			continue
+		}
+		var m struct {
+			FromEvent *int `json:"fromEvent"`
+		}
+		if err := json.Unmarshal(e.Data, &m); err != nil || m.FromEvent == nil {
+			return nil, fmt.Errorf("event %d: the record does not say where the abandoned attempt began", e.Seq)
+		}
+		for len(kept) > 0 && kept[len(kept)-1].Seq >= *m.FromEvent {
+			kept = kept[:len(kept)-1]
+		}
+	}
+	return kept, nil
 }
 
 func sum(v any) string {
@@ -137,8 +159,12 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	events, err := withoutAbandoned(rec.Events)
+	if err != nil {
+		return rep, err
+	}
 	f := &feed{report: &rep, allow: allowDrift}
-	for _, e := range rec.Events {
+	for _, e := range events {
 		if why, ok := unsupported[e.Type]; ok {
 			return rep, fmt.Errorf("replay takes finished records only: %s", why)
 		}
@@ -177,7 +203,7 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	if err := pipeline.Drive(ctx, e, &pipeline.State{}, mode, decide); err != nil {
 		return rep, err
 	}
-	return rep, compare(rec.Events, out.events)
+	return rep, compare(events, out.events)
 }
 
 // compare checks the replayed events against the recorded ones, apart from request hashes.

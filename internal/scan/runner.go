@@ -137,7 +137,12 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	if attempt > 1 {
 		// The events since the last step's end belong to a cut-off attempt; the step reruns from its start.
 		log.WithField("attempt", attempt).Info("step resumed after a lost worker")
-		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}); err != nil {
+		abandoned := map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}
+		// Where the cut-off attempt began, so replay can skip its events.
+		if st, err := loadState(sc); err == nil && st != nil && st.RecordEvents != nil {
+			abandoned["fromEvent"] = *st.RecordEvents
+		}
+		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", abandoned); err != nil {
 			return r.fail(ctx, sc, kind, err, log)
 		}
 	}
@@ -175,6 +180,14 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		if stop, _ := r.shouldStop(ctx, run, b); stop {
 			out = pipeline.Outcome{Next: &Step{Kind: StepStop}}
 		}
+	}
+	if st != nil {
+		// The snapshot step creates the record with no events.
+		n := 0
+		if run.events != nil {
+			n = run.events()
+		}
+		st.RecordEvents = &n
 	}
 	status := StatusRunning
 	switch {
@@ -252,6 +265,9 @@ func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (
 	w, err := r.openRecord(ctx, sc)
 	if err != nil {
 		return nil, err
+	}
+	if run := stepOf(ctx); run != nil {
+		run.events = w.w.Events
 	}
 	return &pipeline.Engine{
 		Endpoint: endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,

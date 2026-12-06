@@ -310,10 +310,31 @@ func TestRestartMidProbeResumesFromTheProbeStart(t *testing.T) {
 	if got := strings.Join(d.events(t), " "); got != want {
 		t.Fatalf("events\n got %s\nwant %s", got, want)
 	}
+	// The marker says where the cut-off attempt began (the record's first event), for replay.
+	if from := d.eventData(t, "step.abandoned")["fromEvent"]; from != float64(0) {
+		t.Fatalf("step.abandoned fromEvent %v", from)
+	}
 	// The rerun takes a new probe id; the abandoned one stays the cut-off attempt's.
 	if ids := d.probeIDs(t); len(ids) != 2 || ids[0] == ids[1] {
 		t.Fatalf("probe ids %v", ids)
 	}
+}
+
+// eventData is the data of the record's first event of a type.
+func (d *dbHarness) eventData(t *testing.T, eventType string) map[string]any {
+	t.Helper()
+	rec, err := record.Read(filepath.Join(ScanDir(d.runner.RecordsDir, d.get(t).OrganizationID, d.scan), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range rec.Events {
+		if e.Type == eventType {
+			var m map[string]any
+			_ = json.Unmarshal(e.Data, &m)
+			return m
+		}
+	}
+	return nil
 }
 
 // probeIDs lists the id of each probe.started event in the record.
