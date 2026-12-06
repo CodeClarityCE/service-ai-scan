@@ -34,6 +34,9 @@ var schema = []string{
 	// Finding reviews (see api AddAiScanFindingReviews).
 	`CREATE TABLE "ai_scan_finding_review" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "state" character varying(20) NOT NULL, "note" text, "expires_on" TIMESTAMP WITH TIME ZONE, "source" character varying(20) NOT NULL, "carried_from_scan_on" TIMESTAMP WITH TIME ZONE, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "findingId" uuid NOT NULL, "authorId" uuid, PRIMARY KEY ("id"))`,
 	`ALTER TABLE "ai_scan_finding" ADD "review_state" character varying(20) NOT NULL DEFAULT 'unreviewed', ADD "review_expires_on" TIMESTAMP WITH TIME ZONE, ADD "is_new" boolean`,
+	// Organization endpoints (see api AddAiScanEndpoints).
+	`CREATE TABLE "ai_scan_endpoint" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "name" character varying(100) NOT NULL, "kind" character varying(20) NOT NULL, "model" character varying(200) NOT NULL, "base_url" character varying(500) NOT NULL, "context_length" integer, "max_concurrent_scans" integer NOT NULL DEFAULT '1', "status" character varying(20) NOT NULL DEFAULT 'unchecked', "status_error" character varying(500), "checked_at" TIMESTAMP WITH TIME ZONE, "removed" boolean NOT NULL DEFAULT false, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "organizationId" uuid NOT NULL, PRIMARY KEY ("id"))`,
+	`ALTER TABLE "ai_scan" ADD "endpointId" uuid REFERENCES "ai_scan_endpoint"("id") ON DELETE SET NULL`,
 	// Record retention (see api AddAiScanRecordDeletedAt).
 	`ALTER TABLE "ai_scan" ADD "record_deleted_at" TIMESTAMP WITH TIME ZONE`,
 	// In-app notifications (see api CreateCodeclarityBetaBaseline).
@@ -71,7 +74,7 @@ func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
 	s := testStore(t)
 	ids := queue(t, s, 3)
 	var sent []Message
-	got, err := s.Admit(context.Background(), 2, func(m Message) error { sent = append(sent, m); return nil })
+	got, err := s.Admit(context.Background(), 2, nil, func(m Message) error { sent = append(sent, m); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +82,7 @@ func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
 		t.Fatalf("admitted %v, sent %v", got, sent)
 	}
 	// Both slots are taken, so nothing more is admitted.
-	if got, _ := s.Admit(context.Background(), 2, func(Message) error { return nil }); len(got) != 0 {
+	if got, _ := s.Admit(context.Background(), 2, nil, func(Message) error { return nil }); len(got) != 0 {
 		t.Fatalf("admitted %v past the limit", got)
 	}
 	sc, _ := s.Get(context.Background(), ids[0])
@@ -91,7 +94,7 @@ func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
 func TestAdmitRollsBackWhenPublishFails(t *testing.T) {
 	s := testStore(t)
 	ids := queue(t, s, 1)
-	if _, err := s.Admit(context.Background(), 1, func(Message) error { return errors.New("broker down") }); err == nil {
+	if _, err := s.Admit(context.Background(), 1, nil, func(Message) error { return errors.New("broker down") }); err == nil {
 		t.Fatal("want the publish error")
 	}
 	if sc, _ := s.Get(context.Background(), ids[0]); sc.Status != StatusQueued {
@@ -103,7 +106,7 @@ func TestAdvanceAndFailCheckTheStep(t *testing.T) {
 	s := testStore(t)
 	ids := queue(t, s, 2)
 	ctx := context.Background()
-	if _, err := s.Admit(ctx, 2, func(Message) error { return nil }); err != nil {
+	if _, err := s.Admit(ctx, 2, nil, func(Message) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Advance(ctx, ids[0], 1, &Step{Kind: pipeline.StepRecon}, StatusRunning); err != nil {
@@ -192,7 +195,7 @@ func TestFailuresAndServiceStopsAreAudited(t *testing.T) {
 	if _, err := s.DB.Exec(`UPDATE ai_scan SET "projectId" = ? WHERE id IN (?)`, project, bun.List(ids)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Admit(ctx, 3, func(Message) error { return nil }); err != nil {
+	if _, err := s.Admit(ctx, 3, nil, func(Message) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 

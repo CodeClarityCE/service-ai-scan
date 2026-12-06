@@ -78,7 +78,7 @@ func newHarness(t *testing.T, replies func(model.Request, int) ([]model.Block, s
 // drain admits the scan and runs every published step.
 func (h *harness) drain(t *testing.T) {
 	t.Helper()
-	if _, err := h.store.Admit(context.Background(), 1, h.runner.Publish); err != nil {
+	if _, err := h.store.Admit(context.Background(), 1, nil, h.runner.Publish); err != nil {
 		t.Fatal(err)
 	}
 	for {
@@ -250,7 +250,7 @@ func TestStepEndsQuietlyWhenScanIsDeletedMidProbe(t *testing.T) {
 
 func TestStepEndsQuietlyWhenScanIsDeletedBeforeItRuns(t *testing.T) {
 	h := newHarness(t, readsTheSecret)
-	if _, err := h.store.Admit(context.Background(), 1, h.runner.Publish); err != nil {
+	if _, err := h.store.Admit(context.Background(), 1, nil, h.runner.Publish); err != nil {
 		t.Fatal(err)
 	}
 	h.store.remove(h.scan)

@@ -2,54 +2,47 @@ package scan
 
 import (
 	"context"
-	"sync"
 	"time"
 
-	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
 
-// Admitter starts queued scans while the endpoint is healthy and replicas are free.
+// Admitter starts queued scans whose endpoint passes its preflight while replicas are free.
 type Admitter struct {
-	Store    Store
-	Checker  model.Checker
-	Publish  func(Message) error
-	Log      logrus.FieldLogger
-	Replicas int
+	Store Store
+	// Endpoints lists the endpoints queued scans wait for; nil admits every scan (the fake endpoint).
+	Endpoints EndpointStore
+	// Preflight checks an endpoint before its scans start; needed with Endpoints.
+	Preflight *Preflight
+	Publish   func(Message) error
+	Log       logrus.FieldLogger
+	Replicas  int
 	// Consumers reports how many workers listen on the step queue.
 	Consumers func() (int, error)
-	// CheckEvery is how often the endpoint is checked again.
-	CheckEvery time.Duration
-	Now        func() time.Time
-
-	mu        sync.Mutex
-	checkedAt time.Time
-	healthy   bool
+	Now       func() time.Time
 }
 
-// endpointHealthy checks the endpoint at most once per CheckEvery and logs changes.
-func (a *Admitter) endpointHealthy(ctx context.Context) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.checkedAt.IsZero() && a.Now().Sub(a.checkedAt) < a.CheckEvery {
-		return a.healthy
+// ready lists the endpoints whose queued scans may start now.
+func (a *Admitter) ready(ctx context.Context) (func(*uuid.UUID) bool, error) {
+	if a.Endpoints == nil {
+		return nil, nil
 	}
-	a.checkedAt = a.Now()
-	err := a.Checker.Check(ctx)
+	rows, err := a.Endpoints.QueuedEndpoints(ctx)
 	if err != nil {
-		a.Log.WithError(err).Warn("model endpoint check failed; no scan is admitted until it passes")
-	} else if !a.healthy {
-		a.Log.Info("model endpoint check passed")
+		return nil, err
 	}
-	a.healthy = err == nil
-	return a.healthy
+	ok := map[uuid.UUID]bool{}
+	for _, e := range rows {
+		if a.Preflight.Ready(ctx, e) {
+			ok[e.ID] = true
+		}
+	}
+	return func(id *uuid.UUID) bool { return id != nil && ok[*id] }, nil
 }
 
 // Once admits what fits now.
 func (a *Admitter) Once(ctx context.Context) {
-	if !a.endpointHealthy(ctx) {
-		return
-	}
 	limit := a.Replicas
 	if n, err := a.Consumers(); err != nil {
 		a.Log.WithError(err).Warn("could not count step queue consumers")
@@ -57,7 +50,12 @@ func (a *Admitter) Once(ctx context.Context) {
 	} else if n < limit {
 		limit = n
 	}
-	ids, err := a.Store.Admit(ctx, limit, a.Publish)
+	allow, err := a.ready(ctx)
+	if err != nil {
+		a.Log.WithError(err).Warn("could not list the endpoints of queued scans")
+		return
+	}
+	ids, err := a.Store.Admit(ctx, limit, allow, a.Publish)
 	if err != nil {
 		a.Log.WithError(err).Warn("admission failed")
 		return

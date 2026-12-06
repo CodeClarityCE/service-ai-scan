@@ -39,8 +39,9 @@ type Store interface {
 	// StopAbandoned gives the stop step, with reason, to each scan waiting at a checkpoint shown
 	// before waitingBefore, calling publish inside the transaction.
 	StopAbandoned(ctx context.Context, waitingBefore time.Time, reason string, publish func(Message) error) ([]uuid.UUID, error)
-	// Admit starts queued scans while fewer than limit run, calling publish inside the transaction.
-	Admit(ctx context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error)
+	// Admit starts queued scans, oldest first, while fewer than limit run, calling publish inside the
+	// transaction. A non-nil allow says which endpoints may take a scan now.
+	Admit(ctx context.Context, limit int, allow func(endpoint *uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error)
 	PipelineStore
 }
 
@@ -253,7 +254,7 @@ func (s *DBStore) RequestStop(ctx context.Context, id uuid.UUID, reason string) 
 	return err
 }
 
-func (s *DBStore) Admit(ctx context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error) {
+func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error) {
 	var admitted []uuid.UUID
 	err := s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", admitLock); err != nil {
@@ -268,13 +269,19 @@ func (s *DBStore) Admit(ctx context.Context, limit int, publish func(Message) er
 			return nil
 		}
 		var queued []Scan
-		err = tx.NewSelect().Model(&queued).Column("id").Where("status = ?", StatusQueued).
-			OrderExpr("created_on, id").Limit(room).For("UPDATE SKIP LOCKED").Scan(ctx)
+		err = tx.NewSelect().Model(&queued).Column("id", "endpointId").Where("status = ?", StatusQueued).
+			OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
 		if err != nil {
 			return err
 		}
 		first := &Step{Kind: StepSnapshot}
 		for _, q := range queued {
+			if len(admitted) >= room {
+				break
+			}
+			if allow != nil && !allow(q.EndpointID) {
+				continue
+			}
 			now := s.Now()
 			if _, err := tx.NewUpdate().Model((*Scan)(nil)).
 				Set("status = ?", StatusRunning).Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").

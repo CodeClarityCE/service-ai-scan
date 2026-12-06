@@ -114,7 +114,7 @@ func (m *memStore) RequestStop(_ context.Context, id uuid.UUID, reason string) e
 	return nil
 }
 
-func (m *memStore) Admit(_ context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error) {
+func (m *memStore) Admit(_ context.Context, limit int, _ func(*uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	running := 0
