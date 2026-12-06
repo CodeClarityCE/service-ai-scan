@@ -349,6 +349,16 @@ func findingSuggestion(f *Finding) *Suggestion {
 	return nil
 }
 
+// PassDecision is how an unattended scan answers a checkpoint: it changes nothing and applies no
+// suggestion, so the pipeline's own rules pick hypotheses and end iterations.
+func PassDecision(v View) Decision {
+	d := Decision{Kind: v.Kind}
+	if v.Kind == CheckpointIteration {
+		d.Action = "continue"
+	}
+	return d
+}
+
 // CheckDecision lists what is wrong with a decision for a view; empty means it can be applied.
 func CheckDecision(v View, d Decision) []string {
 	if d.Kind != v.Kind {

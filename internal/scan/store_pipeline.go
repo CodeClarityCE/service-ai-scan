@@ -18,6 +18,9 @@ type PipelineStore interface {
 	Commit(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, next *Step, status string) error
 	// Wait saves the state, stores a waiting checkpoint and leaves the scan waiting_for_user.
 	Wait(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View) error
+	// AnswerItself saves the state, stores the checkpoint already answered with d by the service, and
+	// queues the step that applies it; the scan stays running. It returns that step.
+	AnswerItself(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View, d pipeline.Decision) (Step, error)
 	// Checkpoint reads one of the scan's checkpoints.
 	Checkpoint(ctx context.Context, scanID, id uuid.UUID) (*Checkpoint, error)
 }
@@ -59,6 +62,28 @@ func (s *DBStore) Wait(ctx context.Context, id uuid.UUID, seq int, st *pipeline.
 		_, err = tx.NewInsert().Model(cp).ExcludeColumn("decision", "answeredById", "answered_on", "decision_ms", "why_count").Exec(ctx)
 		return err
 	})
+}
+
+func (s *DBStore) AnswerItself(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View, d pipeline.Decision) (Step, error) {
+	cp := &Checkpoint{ID: uuid.New(), ScanID: id, Seq: view.Seq, Kind: view.Kind, Status: CheckpointAnswered, View: view, Decision: &d, CreatedOn: s.Now()}
+	now := s.Now()
+	cp.AnsweredOn = &now
+	step := Step{Kind: pipeline.StepApply, CheckpointID: cp.ID.String()}
+	err := s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if err := s.saveState(ctx, tx, id, st); err != nil {
+			return err
+		}
+		res, err := tx.NewUpdate().Model((*Scan)(nil)).
+			Set("step_seq = step_seq + 1").Set("next_step = ?", &step).Set("stage = ?", step.Kind).
+			Set("heartbeat_at = ?", now).Set("step_attempt = 0").Set("requeued_at = NULL").
+			Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
+		if err := checkOne(res, err); err != nil {
+			return err
+		}
+		_, err = tx.NewInsert().Model(cp).ExcludeColumn("answeredById", "decision_ms", "why_count").Exec(ctx)
+		return err
+	})
+	return step, err
 }
 
 func (s *DBStore) Checkpoint(ctx context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {

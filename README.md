@@ -66,6 +66,15 @@ curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/ch
   -d '{"decision":{"kind":"iteration","action":"stop","marks":{"H1":"suggested"}},"decision_ms":4200,"why_count":1}'
 ```
 
+## Unattended mode
+
+The mode is chosen at start. An unattended scan runs the same steps and stores the same
+checkpoint rows, but the service answers each one itself with the pass decision and
+the scan never waits: no slice edits, no hypothesis accepted or rejected (the pick
+rules choose), `continue` at every iteration checkpoint (the stop rules end each
+hypothesis) and no finding reviewed. No suggestion is applied. The rows have no
+`answeredById`, and the record's answers say `"decidedBy": "service"`.
+
 ## Replay and fixtures
 
 `service-ai-scan replay <record>` runs the pipeline again on a record's model
