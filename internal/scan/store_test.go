@@ -34,6 +34,8 @@ var schema = []string{
 	// Finding reviews (see api AddAiScanFindingReviews).
 	`CREATE TABLE "ai_scan_finding_review" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "state" character varying(20) NOT NULL, "note" text, "expires_on" TIMESTAMP WITH TIME ZONE, "source" character varying(20) NOT NULL, "carried_from_scan_on" TIMESTAMP WITH TIME ZONE, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "findingId" uuid NOT NULL, "authorId" uuid, PRIMARY KEY ("id"))`,
 	`ALTER TABLE "ai_scan_finding" ADD "review_state" character varying(20) NOT NULL DEFAULT 'unreviewed', ADD "review_expires_on" TIMESTAMP WITH TIME ZONE, ADD "is_new" boolean`,
+	// Record retention (see api AddAiScanRecordDeletedAt).
+	`ALTER TABLE "ai_scan" ADD "record_deleted_at" TIMESTAMP WITH TIME ZONE`,
 }
 
 func testStore(t *testing.T) *DBStore {

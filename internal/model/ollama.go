@@ -152,7 +152,7 @@ func (o *Ollama) Send(ctx context.Context, r Request) (Exchange, error) {
 		ex.Response, _ = json.Marshal(string(raw))
 	}
 	if resp.StatusCode != http.StatusOK {
-		ex.StopReason = StopError
+		ex.StopReason, ex.StopDetail = StopError, ErrorDetail(resp.StatusCode, raw)
 		if msg := toolCallParseError(resp.StatusCode, raw); msg != "" {
 			ex.StopReason, ex.StopDetail = StopMalformed, "Ollama could not parse the model's tool call"
 		}
