@@ -19,6 +19,14 @@ type Progress struct {
 	CurrentPass    *int   `json:"currentPass,omitempty"`
 	MaxPasses      *int   `json:"maxPasses,omitempty"`
 	EstimateMs     *int64 `json:"estimateMs,omitempty"`
+	// Hypothesis is the one the iteration passes are on.
+	Hypothesis *ProgressHypothesis `json:"hypothesis,omitempty"`
+}
+
+// ProgressHypothesis names a hypothesis on the progress line.
+type ProgressHypothesis struct {
+	Key     string `json:"key"`
+	Summary string `json:"summary"`
 }
 
 // PipelineProgress is what only the pipeline knows; nil fields are left out.
@@ -28,6 +36,7 @@ type PipelineProgress struct {
 	MaxPasses      *int
 	// ProbesLeft is the most probes the scan may still run.
 	ProbesLeft *int
+	Hypothesis *ProgressHypothesis
 }
 
 // buildProgress fills the progress line; the estimate is the median probe time times the probes left.
@@ -35,6 +44,7 @@ func buildProgress(sc *Scan, driverMs int64, now time.Time, pp PipelineProgress)
 	p := Progress{
 		ProbesDone: len(sc.ProbeMs), RunningMs: sc.RunningMs, DriverMs: driverMs,
 		HypothesesLeft: pp.HypothesesLeft, CurrentPass: pp.CurrentPass, MaxPasses: pp.MaxPasses,
+		Hypothesis: pp.Hypothesis,
 	}
 	if sc.Stage != nil {
 		p.Stage = *sc.Stage
