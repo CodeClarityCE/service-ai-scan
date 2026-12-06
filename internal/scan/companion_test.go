@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
 	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/record"
+	"github.com/google/uuid"
 )
 
 // state reads the pipeline state the scan row holds.
@@ -160,6 +162,9 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+// answerer is the user the tests answer checkpoints as.
+var answerer = uuid.MustParse("6f1c2a52-0d3e-4c6b-9a57-3f0e8b1d2c4a")
+
 // answerLikeTheAPI stores a decision and queues the apply step with the API's statements.
 func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pipeline.Decision) bool {
 	t.Helper()
@@ -169,8 +174,8 @@ func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pi
 		return false
 	}
 	dec, _ := json.Marshal(decide(cp.View))
-	d.exec(t, `UPDATE ai_scan_checkpoint SET status = 'answered', decision = ?, answered_on = ?, decision_ms = 2000, why_count = 0
-		WHERE id = ? AND status = 'waiting'`, string(dec), d.clock.Now(), cp.ID)
+	d.exec(t, `UPDATE ai_scan_checkpoint SET status = 'answered', decision = ?, answered_on = ?, decision_ms = 2000, why_count = 0, "answeredById" = ?
+		WHERE id = ? AND status = 'waiting'`, string(dec), d.clock.Now(), answerer, cp.ID)
 	var seq int
 	err = d.db.DB.NewRaw(`UPDATE ai_scan SET status = 'running', step_seq = step_seq + 1, next_step = ?, stage = 'apply',
 		heartbeat_at = ?, step_attempt = 0 WHERE id = ? AND status = 'waiting_for_user' RETURNING step_seq`,
@@ -219,9 +224,20 @@ func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
 	if err := d.db.DB.NewRaw(`SELECT f.key FROM ai_scan_finding f JOIN ai_scan_finding m ON m.id = f."mergedIntoId" WHERE f."scanId" = ? AND m.key = 'F4'`, d.scan).Scan(context.Background(), &merged); err != nil || merged != "F5" {
 		t.Fatalf("F5 merged into F4: %q %v", merged, err)
 	}
-	if n := count(`SELECT count(*) FROM ai_scan_finding WHERE "scanId" = ? AND verdict = 'confirmed' AND detail->>'review' = 'accepted'`); n != 4 {
-		t.Fatalf("%d confirmed and accepted findings", n)
+	if n := count(`SELECT count(*) FROM ai_scan_finding WHERE "scanId" = ? AND verdict = 'accepted' AND review_state = 'confirmed'`); n != 4 {
+		t.Fatalf("%d verifier-accepted findings Confirmed at the checkpoint", n)
 	}
+	if n := count(`SELECT count(*) FROM ai_scan_finding WHERE "scanId" = ? AND verdict = 'refuted' AND review_state = 'false_positive'`); n != 1 {
+		t.Fatalf("%d refuted findings rejected at the checkpoint", n)
+	}
+	q := `SELECT count(*) FROM ai_scan_finding_review r JOIN ai_scan_finding f ON f.id = r."findingId" WHERE f."scanId" = ? AND r.source = 'checkpoint' AND r."authorId" = '` + answerer.String() + `' AND r.state = f.review_state`
+	if n := count(q + ` AND r.note IS NULL`); n != 4 {
+		t.Fatalf("%d checkpoint Confirmed reviews", n)
+	}
+	if n := count(q + ` AND r.note = 'rejected at the findings checkpoint'`); n != 1 {
+		t.Fatalf("%d checkpoint False positive reviews", n)
+	}
+	checkGolden(t, filepath.Join("..", "..", "testdata", "finding-rows.json"), findingRows(t, d))
 	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 12 {
 		t.Fatalf("%d answered checkpoints", n)
 	}
@@ -284,5 +300,43 @@ func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
 	got := fmt.Sprintf("%d %d %d %d", *pp.HypothesesLeft, *pp.CurrentPass, *pp.MaxPasses, *pp.ProbesLeft)
 	if got != "10 1 12 121" {
 		t.Fatalf("counts %s", got)
+	}
+}
+
+// findingRows reads the scan's finding rows as the API reads them, ids replaced by keys.
+func findingRows(t *testing.T, d *dbHarness) []byte {
+	t.Helper()
+	var raw string
+	err := d.db.DB.NewRaw(`SELECT json_agg(json_build_object(
+		'key', f.key, 'merged_into', m.key, 'summary', f.summary, 'cwe', f.cwe, 'severity', f.severity,
+		'confidence', f.confidence, 'file', f.file, 'line', f.line, 'verdict', f.verdict,
+		'review_state', f.review_state, 'focus', h.focus, 'detail', f.detail) ORDER BY length(f.key), f.key)
+		FROM ai_scan_finding f LEFT JOIN ai_scan_finding m ON m.id = f."mergedIntoId"
+		LEFT JOIN ai_scan_hypothesis h ON h.id = f."hypothesisId" WHERE f."scanId" = ?`, d.scan).Scan(context.Background(), &raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v any
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.MarshalIndent(v, "", "  ")
+	return append(out, '\n')
+}
+
+// checkGolden compares got with a golden file; UPDATE_GOLDEN=1 rewrites it.
+func checkGolden(t *testing.T, path string, got []byte) {
+	t.Helper()
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(want) != string(got) {
+		t.Fatalf("%s differs (UPDATE_GOLDEN=1 rewrites it); got:\n%s", path, got)
 	}
 }

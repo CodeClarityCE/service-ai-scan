@@ -31,6 +31,9 @@ var schema = []string{
 	// The audit log the API reads (see api CreateCodeclarityBetaBaseline and AddOrganizationTokens).
 	`ALTER TABLE project ADD "name" varchar`,
 	`CREATE TABLE "log" ("id" uuid DEFAULT uuid_generate_v4() NOT NULL, "action_severity" integer NOT NULL, "action_class" character varying(25) NOT NULL, "action" character varying(50) NOT NULL, "description" text NOT NULL, "blame_on_email" character varying(100), "created_on" timestamp with time zone NOT NULL, "organization_id" character varying NOT NULL, "blame_on" character varying, "organizationId" uuid, "blame_on_token_id" uuid, "blame_on_token_name" character varying(100))`,
+	// Finding reviews (see api AddAiScanFindingReviews).
+	`CREATE TABLE "ai_scan_finding_review" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "state" character varying(20) NOT NULL, "note" text, "expires_on" TIMESTAMP WITH TIME ZONE, "source" character varying(20) NOT NULL, "carried_from_scan_on" TIMESTAMP WITH TIME ZONE, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "findingId" uuid NOT NULL, "authorId" uuid, PRIMARY KEY ("id"))`,
+	`ALTER TABLE "ai_scan_finding" ADD "review_state" character varying(20) NOT NULL DEFAULT 'unreviewed', ADD "review_expires_on" TIMESTAMP WITH TIME ZONE, ADD "is_new" boolean`,
 }
 
 func testStore(t *testing.T) *DBStore {

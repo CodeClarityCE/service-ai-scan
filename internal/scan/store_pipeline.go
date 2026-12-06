@@ -159,18 +159,8 @@ func (s *DBStore) saveState(ctx context.Context, tx bun.Tx, id uuid.UUID, st *pi
 		}
 	}
 	for _, f := range st.Findings {
-		detail, _ := json.Marshal(f)
-		verdict := ""
-		if f.Verdict != nil {
-			switch {
-			case !f.Verdict.Verified:
-				verdict = "not-verified"
-			case f.Verdict.Accepted:
-				verdict = "confirmed"
-			default:
-				verdict = "refuted"
-			}
-		}
+		detail, _ := json.Marshal(newFindingDetail(&f))
+		verdict := findingVerdict(&f)
 		_, err := tx.ExecContext(ctx, `INSERT INTO ai_scan_finding ("scanId", key, summary, cwe, severity, confidence, file, line, verdict, detail, created_on, "hypothesisId")
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM ai_scan_hypothesis WHERE "scanId" = ? AND key = ?))
 			ON CONFLICT ("scanId", key) DO UPDATE SET summary = EXCLUDED.summary, verdict = EXCLUDED.verdict, detail = EXCLUDED.detail`,
@@ -186,6 +176,31 @@ func (s *DBStore) saveState(ctx context.Context, tx bun.Tx, id uuid.UUID, st *pi
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE ai_scan_finding SET "mergedIntoId" = (SELECT id FROM ai_scan_finding WHERE "scanId" = ? AND key = ?) WHERE "scanId" = ? AND key = ?`,
 			id, f.MergedInto, id, f.Key); err != nil {
+			return err
+		}
+	}
+	return s.saveCheckpointReviews(ctx, tx, id, st)
+}
+
+// saveCheckpointReviews gives each finding answered at the findings checkpoint its review, once,
+// authored by the person who answered.
+func (s *DBStore) saveCheckpointReviews(ctx context.Context, tx bun.Tx, id uuid.UUID, st *pipeline.State) error {
+	for _, f := range st.Findings {
+		r, ok := checkpointReviews[f.Review]
+		if !ok || f.MergedInto != "" {
+			continue
+		}
+		_, err := tx.ExecContext(ctx, `WITH changed AS (
+				UPDATE ai_scan_finding f SET review_state = ?, review_expires_on = NULL
+				WHERE f."scanId" = ? AND f.key = ? AND f.review_state = 'unreviewed'
+				AND NOT EXISTS (SELECT 1 FROM ai_scan_finding_review r WHERE r."findingId" = f.id AND r.source = 'checkpoint')
+				RETURNING f.id)
+			INSERT INTO ai_scan_finding_review ("findingId", state, note, source, created_on, "authorId")
+			SELECT changed.id, ?, ?, 'checkpoint', ?, (SELECT "answeredById" FROM ai_scan_checkpoint
+				WHERE "scanId" = ? AND kind = ? AND status = 'answered' ORDER BY seq DESC LIMIT 1)
+			FROM changed`,
+			r.state, id, f.Key, r.state, r.note, s.Now(), id, pipeline.CheckpointFindings)
+		if err != nil {
 			return err
 		}
 	}

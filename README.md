@@ -51,6 +51,12 @@ after each step.
 4. `merge` and `citations`: findings at the same place merge, then each citation is
    checked against the source. The findings checkpoint follows.
 
+Each finding row's `verdict` is `accepted`, `refuted` or null (no verdict), and its
+`detail` holds the explanation, source to sink, citations, verifier and overlaps in the
+shape the API reads (`testdata/finding-rows.json` is the fixture scan's rows). An answer
+at the findings checkpoint sets the review: accept Confirmed, reject False positive,
+with a `checkpoint` row in `ai_scan_finding_review` by the person who answered.
+
 Every probe offers only the report tool on its last turn, and reports early once its
 input reaches 96K tokens. A report the model cannot shape is retried once; a summary
 still too long (120 characters, 25 words for a verdict) is cut and marked

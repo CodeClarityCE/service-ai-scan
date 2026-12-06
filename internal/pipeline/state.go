@@ -178,6 +178,7 @@ type Finding struct {
 	StartLine       int            `json:"startLine"`
 	EndLine         int            `json:"endLine"`
 	Focus           string         `json:"focus"`
+	Pass            int            `json:"pass,omitempty"`
 	CWE             string         `json:"cwe"`
 	OWASP           string         `json:"owasp"`
 	Severity        string         `json:"severity"`
