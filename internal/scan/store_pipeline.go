@@ -14,7 +14,7 @@ import (
 
 // PipelineStore is the part of the store the pipeline's steps need.
 type PipelineStore interface {
-	// Commit saves the state and its rows, and records that step seq finished like Advance.
+	// Commit saves the state and its rows (when st is not nil), and records that step seq finished like Advance.
 	Commit(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, next *Step, status string) error
 	// Wait saves the state, stores a waiting checkpoint and leaves the scan waiting_for_user.
 	Wait(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View) error
@@ -24,12 +24,14 @@ type PipelineStore interface {
 
 func (s *DBStore) Commit(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, next *Step, status string) error {
 	return s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
-		if err := s.saveState(ctx, tx, id, st); err != nil {
-			return err
+		if st != nil {
+			if err := s.saveState(ctx, tx, id, st); err != nil {
+				return err
+			}
 		}
 		q := tx.NewUpdate().Model((*Scan)(nil)).
 			Set("step_seq = step_seq + 1").Set("next_step = ?", next).Set("status = ?", status).
-			Set("heartbeat_at = ?", s.Now())
+			Set("heartbeat_at = ?", s.Now()).Set("step_attempt = 0").Set("requeued_at = NULL")
 		if next != nil {
 			q = q.Set("stage = ?", next.Kind)
 		} else {
@@ -48,6 +50,7 @@ func (s *DBStore) Wait(ctx context.Context, id uuid.UUID, seq int, st *pipeline.
 		res, err := tx.NewUpdate().Model((*Scan)(nil)).
 			Set("step_seq = step_seq + 1").Set("next_step = NULL").Set("status = ?", StatusWaitingForUser).
 			Set("stage = ?", "checkpoint:"+view.Kind).Set("heartbeat_at = ?", s.Now()).
+			Set("step_attempt = 0").Set("requeued_at = NULL").
 			Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
 		if err := checkOne(res, err); err != nil {
 			return err

@@ -3,8 +3,8 @@ package pipeline
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -31,11 +31,13 @@ type Engine struct {
 	Prompts  Prompts
 	Now      func() time.Time
 	Log      logrus.FieldLogger
-	// Heartbeat is called after every model turn.
-	Heartbeat func()
-	// StopRequested is checked between model turns; nil never stops.
-	StopRequested func() bool
+	// TurnDone is called after every model turn, before the exchange is recorded. An error wrapping
+	// ErrStopped ends the probe after recording it; any other error ends the step at once.
+	TurnDone func() error
 }
+
+// ErrStopped is wrapped by TurnDone's error when the scan must stop.
+var ErrStopped = errors.New("scan stop requested")
 
 // Outcome is what a step leads to: a next step, a checkpoint to wait at, or the end.
 type Outcome struct {
@@ -45,10 +47,29 @@ type Outcome struct {
 }
 
 // Start returns the first pipeline step after the source snapshot.
-func Start(st *State, mode string, now time.Time) Step {
+func Start(st *State, mode string) Step {
 	st.Mode = mode
-	st.StartedAt = now
 	return Step{Kind: StepRecon}
+}
+
+// WrapUp ends a stopped scan's pipeline: the iterated hypothesis ends, then merge and the citation
+// check run on the findings so far. No new verifier probes run.
+func (e *Engine) WrapUp(ctx context.Context, st *State) error {
+	if e.Prompts == nil {
+		e.Prompts = DefaultPrompts()
+	}
+	if st.Iteration != nil {
+		if err := e.endHypothesis(st, "scan-stopped"); err != nil {
+			return err
+		}
+	}
+	st.Queue, st.ToVerify, st.StopAll = nil, nil, true
+	if !st.Merged {
+		if _, err := e.merge(ctx, st); err != nil {
+			return err
+		}
+	}
+	return e.checkCitations(ctx, st)
 }
 
 // Run runs one step. answer is the stored answer for an apply step.
@@ -122,55 +143,35 @@ func guidanceSection(gs []Guidance) string {
 	return "\n\nGuidance from the person steering this scan:\n" + strings.Join(lines, "\n") + "\n"
 }
 
-// Progress is #499's progress line.
-type Progress struct {
-	Stage          string `json:"stage"`
-	ElapsedMs      int64  `json:"elapsedMs"`
-	DriverMs       int64  `json:"driverMs"`
-	ProbesDone     int    `json:"probesDone"`
-	HypothesesLeft int    `json:"hypothesesLeft"`
-	Pass           int    `json:"pass"`
-	PassMax        int    `json:"passMax"`
-	EstimateMs     int64  `json:"estimateMs"`
+// Counts is what only the pipeline knows for the progress line.
+type Counts struct {
+	HypothesesLeft int `json:"hypothesesLeft"`
+	Pass           int `json:"pass"`
+	PassMax        int `json:"passMax"`
+	ProbesLeft     int `json:"probesLeft"`
+	ProbesDone     int `json:"probesDone"`
 }
 
-// ProgressOf computes the progress line from the state.
-func ProgressOf(st *State, stage string, now time.Time) Progress {
-	p := Progress{Stage: stage, DriverMs: st.DriverMs, ProbesDone: st.ProbeCount, PassMax: PassMax}
-	if !st.StartedAt.IsZero() {
-		p.ElapsedMs = now.Sub(st.StartedAt).Milliseconds()
-	}
-	left := len(st.Queue)
-	probesLeft := len(st.Queue) * PassMax
+// CountsOf reads the progress counts from the state; before iteration it assumes a full cap.
+func CountsOf(st *State) Counts {
+	c := Counts{PassMax: PassMax, ProbesDone: st.ProbeCount, HypothesesLeft: len(st.Queue)}
+	c.ProbesLeft = len(st.Queue) * PassMax
 	if st.Iteration != nil {
-		left++
-		p.Pass = st.Iteration.Passes + 1
-		probesLeft += PassMax - st.Iteration.Passes
+		c.HypothesesLeft++
+		c.Pass = st.Iteration.Passes + 1
+		c.ProbesLeft += PassMax - st.Iteration.Passes
 	}
-	if len(st.Hypotheses) == 0 || stage == StepRecon || stage == StepTriage {
-		// Before iteration: the triage probes left and a full iteration cap.
+	if !st.Picked {
 		for _, s := range st.Slices {
-			if s.Active() && !triaged(st, s.Key) {
-				probesLeft++
+			if s.Active() && !contains(st.Triaged, s.Key) {
+				c.ProbesLeft++
 			}
 		}
-		probesLeft += MaxHypotheses * PassMax
-		left = MaxHypotheses
+		c.HypothesesLeft = MaxHypotheses
+		c.ProbesLeft += MaxHypotheses * PassMax
 	}
-	p.HypothesesLeft = left
-	p.EstimateMs = median(st.ProbeMs) * int64(probesLeft+1)
-	return p
-}
-
-func triaged(st *State, slice string) bool {
-	return contains(st.Triaged, slice)
-}
-
-func median(v []int64) int64 {
-	if len(v) == 0 {
-		return 0
+	if !st.Merged {
+		c.ProbesLeft++
 	}
-	c := append([]int64(nil), v...)
-	sort.Slice(c, func(i, j int) bool { return c[i] < c[j] })
-	return c[len(c)/2]
+	return c
 }

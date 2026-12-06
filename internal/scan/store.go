@@ -16,12 +16,26 @@ var ErrStale = errors.New("step message is stale")
 // Store reads and writes a scan's rows.
 type Store interface {
 	Get(ctx context.Context, id uuid.UUID) (*Scan, error)
+	// Exists reports whether the scan row is still there; project and organization delete remove it.
+	Exists(ctx context.Context, id uuid.UUID) (bool, error)
 	Analysis(ctx context.Context, id uuid.UUID) (*Analysis, error)
 	SetSource(ctx context.Context, id uuid.UUID, seq int, commit, sha string, endpoint map[string]any) error
 	// Advance records that step seq finished and stores the next step, or ends the scan when next is nil.
 	Advance(ctx context.Context, id uuid.UUID, seq int, next *Step, status string) error
 	Fail(ctx context.Context, id uuid.UUID, seq int, reason string) error
-	Heartbeat(ctx context.Context, id uuid.UUID) error
+	// Beat adds elapsed to the running time of the step's claim and reads the stop flag; ErrStale
+	// when the claim was taken over, the scan moved on or its row is gone.
+	Beat(ctx context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error)
+	// RequestStop asks a running scan to stop, keeping a reason already given.
+	RequestStop(ctx context.Context, id uuid.UUID, reason string) error
+	// SaveProgress appends the probe's duration when given, then rewrites the progress line.
+	SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Duration, pp PipelineProgress) error
+	// Claim takes the step for this worker: allowed when nobody claimed it yet or the last claim's
+	// heartbeat is older than staleBefore. It returns the claim's attempt number, or ErrStale.
+	Claim(ctx context.Context, id uuid.UUID, seq int, staleBefore time.Time) (int, error)
+	// Requeue republishes the step of each running scan whose heartbeat is older than staleBefore,
+	// at most once per staleness window.
+	Requeue(ctx context.Context, staleBefore time.Time, publish func(Message) error) ([]uuid.UUID, error)
 	// Admit starts queued scans while fewer than limit run, calling publish inside the transaction.
 	Admit(ctx context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error)
 	PipelineStore
@@ -36,12 +50,19 @@ type DBStore struct {
 // admitLock serialises admission across replicas.
 const admitLock = 0x41495343414e // "AISCAN"
 
+// requeueLock serialises the heartbeat reaper across replicas.
+const requeueLock = 0x414953524551 // "AISREQ"
+
 func (s *DBStore) Get(ctx context.Context, id uuid.UUID) (*Scan, error) {
 	sc := &Scan{}
 	if err := s.DB.NewSelect().Model(sc).Where("id = ?", id).Scan(ctx); err != nil {
 		return nil, err
 	}
 	return sc, nil
+}
+
+func (s *DBStore) Exists(ctx context.Context, id uuid.UUID) (bool, error) {
+	return s.DB.NewSelect().Model((*Scan)(nil)).Where("id = ?", id).Exists(ctx)
 }
 
 func (s *DBStore) Analysis(ctx context.Context, id uuid.UUID) (*Analysis, error) {
@@ -67,7 +88,7 @@ func (s *DBStore) SetSource(ctx context.Context, id uuid.UUID, seq int, commit, 
 func (s *DBStore) Advance(ctx context.Context, id uuid.UUID, seq int, next *Step, status string) error {
 	q := s.DB.NewUpdate().Model((*Scan)(nil)).
 		Set("step_seq = step_seq + 1").Set("next_step = ?", next).Set("status = ?", status).
-		Set("heartbeat_at = ?", s.Now())
+		Set("heartbeat_at = ?", s.Now()).Set("step_attempt = 0").Set("requeued_at = NULL")
 	if next != nil {
 		q = q.Set("stage = ?", next.Kind)
 	} else {
@@ -88,8 +109,93 @@ func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string
 	return checkOne(res, err)
 }
 
-func (s *DBStore) Heartbeat(ctx context.Context, id uuid.UUID) error {
-	_, err := s.DB.NewUpdate().Model((*Scan)(nil)).Set("heartbeat_at = ?", s.Now()).Where("id = ?", id).Exec(ctx)
+func (s *DBStore) Beat(ctx context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error) {
+	var b Beat
+	err := s.DB.NewUpdate().Model((*Scan)(nil)).
+		Set("heartbeat_at = ?", s.Now()).Set("running_ms = running_ms + ?", max(elapsed.Milliseconds(), 0)).
+		Where("id = ? AND step_seq = ? AND step_attempt = ? AND status = ?", id, seq, attempt, StatusRunning).
+		Returning("stop_requested, running_ms").Scan(ctx, &b.StopRequested, &b.RunningMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, ErrStale
+	}
+	return b, err
+}
+
+func (s *DBStore) Claim(ctx context.Context, id uuid.UUID, seq int, staleBefore time.Time) (int, error) {
+	var attempt int
+	err := s.DB.NewUpdate().Model((*Scan)(nil)).
+		Set("step_attempt = step_attempt + 1").Set("heartbeat_at = ?", s.Now()).
+		Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).
+		Where("(step_attempt = 0 OR heartbeat_at IS NULL OR heartbeat_at < ?)", staleBefore).
+		Returning("step_attempt").Scan(ctx, &attempt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrStale
+	}
+	return attempt, err
+}
+
+func (s *DBStore) Requeue(ctx context.Context, staleBefore time.Time, publish func(Message) error) ([]uuid.UUID, error) {
+	var requeued []uuid.UUID
+	err := s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", requeueLock); err != nil {
+			return err
+		}
+		var stale []Scan
+		err := tx.NewSelect().Model(&stale).Column("id", "step_seq").
+			Where("status = ? AND heartbeat_at < ?", StatusRunning, staleBefore).
+			Where("(requeued_at IS NULL OR requeued_at < ?)", staleBefore).
+			OrderExpr("heartbeat_at").For("UPDATE SKIP LOCKED").Scan(ctx)
+		if err != nil {
+			return err
+		}
+		for _, sc := range stale {
+			if _, err := tx.NewUpdate().Model((*Scan)(nil)).Set("requeued_at = ?", s.Now()).
+				Where("id = ?", sc.ID).Exec(ctx); err != nil {
+				return err
+			}
+			if err := publish(Message{ScanID: sc.ID, Seq: sc.StepSeq}); err != nil {
+				return err
+			}
+			requeued = append(requeued, sc.ID)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return requeued, nil
+}
+
+func (s *DBStore) SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Duration, pp PipelineProgress) error {
+	return s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if probe != nil {
+			if _, err := tx.NewUpdate().Model((*Scan)(nil)).
+				Set("probe_ms = probe_ms || to_jsonb(?::bigint)", probe.Milliseconds()).
+				Where("id = ?", id).Exec(ctx); err != nil {
+				return err
+			}
+		}
+		sc := &Scan{}
+		if err := tx.NewSelect().Model(sc).Where("id = ?", id).For("UPDATE").Scan(ctx); err != nil {
+			return err
+		}
+		now := s.Now()
+		var driverMs int64
+		err := tx.NewRaw(`SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(answered_on, ?) - created_on)) * 1000), 0)::bigint
+			FROM ai_scan_checkpoint WHERE "scanId" = ?`, now, id).Scan(ctx, &driverMs)
+		if err != nil {
+			return err
+		}
+		p := buildProgress(sc, driverMs, now, pp)
+		_, err = tx.NewUpdate().Model((*Scan)(nil)).Set("progress = ?", &p).Where("id = ?", id).Exec(ctx)
+		return err
+	})
+}
+
+func (s *DBStore) RequestStop(ctx context.Context, id uuid.UUID, reason string) error {
+	_, err := s.DB.NewUpdate().Model((*Scan)(nil)).
+		Set("stop_requested = true").Set("stop_reason = COALESCE(stop_reason, ?)", reason).
+		Where("id = ? AND status = ?", id, StatusRunning).Exec(ctx)
 	return err
 }
 
@@ -117,7 +223,7 @@ func (s *DBStore) Admit(ctx context.Context, limit int, publish func(Message) er
 		for _, q := range queued {
 			now := s.Now()
 			if _, err := tx.NewUpdate().Model((*Scan)(nil)).
-				Set("status = ?", StatusRunning).Set("step_seq = 1").Set("next_step = ?", first).
+				Set("status = ?", StatusRunning).Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").
 				Set("stage = ?", first.Kind).Set("started_on = ?", now).Set("heartbeat_at = ?", now).
 				Where("id = ?", q.ID).Exec(ctx); err != nil {
 				return err

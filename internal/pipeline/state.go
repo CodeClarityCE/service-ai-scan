@@ -2,8 +2,6 @@
 // merge and the citation check, with companion checkpoints between them.
 package pipeline
 
-import "time"
-
 // Step kinds the pipeline runs.
 const (
 	StepRecon     = "recon"
@@ -51,9 +49,8 @@ type State struct {
 	Iteration      *Iteration    `json:"iteration,omitempty"`
 	StopAll        bool          `json:"stopAll,omitempty"`
 	ToVerify       []string      `json:"toVerify,omitempty"`
-	ProbeMs        []int64       `json:"probeMs"`
-	DriverMs       int64         `json:"driverMs"`
-	StartedAt      time.Time     `json:"startedAt"`
+	Picked         bool          `json:"picked,omitempty"`
+	Merged         bool          `json:"merged,omitempty"`
 	Observations   []Observation `json:"observations"`
 }
 

@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,8 +19,11 @@ import (
 	"github.com/CodeClarityCE/utility-boilerplates"
 	"github.com/sirupsen/logrus"
 
+	"github.com/CodeClarityCE/service-ai-scan/internal/fixture"
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/queue"
+	"github.com/CodeClarityCE/service-ai-scan/internal/replay"
 	"github.com/CodeClarityCE/service-ai-scan/internal/scan"
 	"github.com/CodeClarityCE/service-ai-scan/internal/source"
 	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
@@ -28,9 +33,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	var err error
-	if len(os.Args) > 1 && os.Args[1] == "tools-server" {
+	switch {
+	case len(os.Args) > 1 && os.Args[1] == "tools-server":
 		err = runToolsServer(ctx)
-	} else {
+	case len(os.Args) > 1 && os.Args[1] == "replay":
+		os.Exit(runReplay(ctx, os.Args[2:]))
+	case len(os.Args) > 1 && os.Args[1] == "regenerate-fixtures":
+		err = regenerateFixtures(ctx)
+	default:
 		err = runWorker(ctx)
 	}
 	if err != nil {
@@ -62,6 +72,7 @@ const (
 	toolsDir  = "/opt/ai-scan"
 	pinsFile  = toolsDir + "/pins.json"
 	rulesDir  = toolsDir + "/rules"
+	edgeRules = toolsDir + "/edge-rules/edge.yaml"
 	ripgrep   = toolsDir + "/bin/rg"
 	semgrep   = toolsDir + "/semgrep/osemgrep"
 	defSocket = "/run/ai-scan-tools/tools.sock"
@@ -71,10 +82,11 @@ func runToolsServer(ctx context.Context) error {
 	logrus.SetFormatter(&logrus.JSONFormatter{})
 	sock := env("AI_SCAN_TOOLS_SOCKET", defSocket)
 	srv := &tools.Server{
-		Root:    source.Root(env("AI_SCAN_SCRATCH_DIR", "/scratch")),
-		Ripgrep: env("AI_SCAN_RIPGREP", ripgrep),
-		Semgrep: env("AI_SCAN_SEMGREP", semgrep),
-		Rules:   env("AI_SCAN_SEMGREP_RULES", rulesDir),
+		Root:      source.Root(env("AI_SCAN_SCRATCH_DIR", "/scratch")),
+		Ripgrep:   env("AI_SCAN_RIPGREP", ripgrep),
+		Semgrep:   env("AI_SCAN_SEMGREP", semgrep),
+		Rules:     env("AI_SCAN_SEMGREP_RULES", rulesDir),
+		EdgeRules: env("AI_SCAN_EDGE_RULES", edgeRules),
 	}
 	_ = os.Remove(sock)
 	l, err := net.Listen("unix", sock)
@@ -110,9 +122,10 @@ func endpointFromEnv() (model.Endpoint, model.Checker, error) {
 	}
 }
 
-// header holds what every record pins besides the scan: version, tool pins and configuration.
+// header holds what every record pins besides the scan: version, tool pins, prompts and configuration.
 func header(cfg map[string]any) map[string]any {
-	h := map[string]any{"configuration": cfg}
+	cfg["pipeline"] = pipeline.Configuration()
+	h := map[string]any{"configuration": cfg, "prompts": pipeline.DefaultPrompts().Hashes()}
 	if b, err := os.ReadFile("config.json"); err == nil {
 		var c struct {
 			Version string `json:"version"`
@@ -120,6 +133,10 @@ func header(cfg map[string]any) map[string]any {
 		if json.Unmarshal(b, &c) == nil {
 			h["service"] = map[string]string{"name": "service-ai-scan", "version": c.Version}
 		}
+	}
+	if b, err := os.ReadFile(edgeRules); err == nil {
+		sum := sha256.Sum256(b)
+		h["edgeRulesSha256"] = hex.EncodeToString(sum[:])
 	}
 	if b, err := os.ReadFile(pinsFile); err == nil {
 		var pins map[string]any
@@ -151,10 +168,6 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	maxTurns, err := envInt("AI_SCAN_MAX_TOOL_TURNS", 25)
-	if err != nil {
-		return err
-	}
 	endpoint, checker, err := endpointFromEnv()
 	if err != nil {
 		return err
@@ -180,15 +193,61 @@ func runWorker(ctx context.Context) error {
 		ScratchDir:   env("AI_SCAN_SCRATCH_DIR", "/scratch"),
 		DownloadPath: env("DOWNLOAD_PATH", "/private"),
 		Publish:      broker.Publish, Log: log, Now: time.Now,
-		Header:       header(map[string]any{"maxToolTurnsPerProbe": maxTurns, "toolResultMaxBytes": toolResultMaxBytes}),
-		MaxToolTurns: maxTurns, ToolResultMaxBytes: toolResultMaxBytes,
+		Header: header(map[string]any{
+			"toolResultMaxBytes": toolResultMaxBytes,
+			"maxRunningHours":    int(scan.MaxRunning.Hours()), "heartbeatStaleMinutes": int(scan.StaleAfter.Minutes()),
+		}),
+		PipelineProgress: scan.PipelineCounts,
 	}
 	admitter := &scan.Admitter{
 		Store: store, Checker: checker, Publish: broker.Publish, Log: log,
 		Replicas: replicas, Consumers: broker.Consumers, CheckEvery: 10 * time.Minute, Now: time.Now,
 	}
 	go admitter.Run(ctx, 5*time.Second)
+	reaper := &scan.Reaper{Store: store, RecordsDir: runner.RecordsDir, Log: log}
+	go reaper.Run(ctx, time.Minute)
+	heartbeats := &scan.HeartbeatReaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
+	go heartbeats.Run(ctx, 30*time.Second)
 	log.WithField("replicas", replicas).Info("worker started")
 	queue.Consume(ctx, base.ConfigSvc.AMQP.URL, log, runner.Handle)
+	return nil
+}
+
+// runReplay replays one scan record and prints what it fed back; the exit code says whether it matched.
+func runReplay(ctx context.Context, args []string) int {
+	allow, dir := false, ""
+	for _, a := range args {
+		if a == "--allow-prompt-drift" {
+			allow = true
+		} else {
+			dir = a
+		}
+	}
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "usage: service-ai-scan replay <record folder> [--allow-prompt-drift]")
+		return 2
+	}
+	rep, err := replay.Run(ctx, dir, allow)
+	fmt.Printf("replayed %d model exchanges, %d tool calls and %d checkpoints\n", rep.Exchanges, rep.ToolCalls, rep.Checkpoints)
+	for _, d := range rep.Drift {
+		fmt.Println("prompt drift: " + d)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "replay failed: "+err.Error())
+		return 1
+	}
+	fmt.Println("the replay matches the record")
+	return 0
+}
+
+// regenerateFixtures rewrites the committed fixture records from the scripted scan; run it from the
+// service folder after an intended change to the pipeline or its prompts.
+func regenerateFixtures(ctx context.Context) error {
+	for _, name := range fixture.Records {
+		if err := fixture.Regenerate(ctx, "testdata/fixture-app", "testdata/records", name); err != nil {
+			return err
+		}
+		fmt.Println("wrote testdata/records/" + name)
+	}
 	return nil
 }

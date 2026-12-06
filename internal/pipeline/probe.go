@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -88,7 +89,6 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 
 	finish := func(outcome string, value any, obs []Observation, fallback bool, detail any) (probeResult, error) {
 		ms := e.Now().Sub(started).Milliseconds()
-		st.ProbeMs = append(st.ProbeMs, ms)
 		st.Observations = append(st.Observations, obs...)
 		data := map[string]any{
 			"probeId": id, "outcome": outcome, "report": value, "observations": obs, "usage": usage,
@@ -105,9 +105,6 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 	}
 
 	for turn := 1; turn <= limit+len(malformed); turn++ {
-		if turn > 1 && e.StopRequested != nil && e.StopRequested() {
-			return finish(OutcomeStopped, nil, nil, false, "stop requested")
-		}
 		turnsLeft := limit + len(malformed) - turn + 1
 		if contextFull {
 			turnsLeft = 1
@@ -124,6 +121,13 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 		if err != nil {
 			return probeResult{}, err
 		}
+		var turnErr error
+		if e.TurnDone != nil {
+			turnErr = e.TurnDone()
+		}
+		if turnErr != nil && !errors.Is(turnErr, ErrStopped) {
+			return probeResult{}, turnErr
+		}
 		usage.InputTokens += ex.Usage.InputTokens
 		usage.OutputTokens += ex.Usage.OutputTokens
 		if err := e.append("model.exchange", map[string]any{
@@ -131,8 +135,12 @@ func (e *Engine) runProbe(ctx context.Context, st *State, spec probeSpec) (probe
 		}); err != nil {
 			return probeResult{}, err
 		}
-		if e.Heartbeat != nil {
-			e.Heartbeat()
+		if turnErr != nil {
+			res, err := finish(OutcomeStopped, nil, nil, false, "stop requested")
+			if err != nil {
+				return res, err
+			}
+			return res, turnErr
 		}
 		log.WithFields(logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
 			"input_tokens": ex.Usage.InputTokens, "output_tokens": ex.Usage.OutputTokens}).Info("model turn")

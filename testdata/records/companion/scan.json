@@ -1,0 +1,59 @@
+{
+  "configuration": {
+    "attackFocusCatalog": [
+      "injection",
+      "xss",
+      "path-traversal",
+      "ssrf",
+      "broken-access-control",
+      "unsafe-deserialization",
+      "authentication",
+      "request-origin"
+    ],
+    "iteration": {
+      "likelihoodThreshold": 0,
+      "maxHypotheses": 10,
+      "passMax": 12,
+      "passMin": 6,
+      "pick": "best per edge slice, then best per other slice, then by likelihood",
+      "stopAfterPassesWithNothingNew": 3
+    },
+    "limits": {
+      "summaryMaxChars": 120,
+      "verdictSummaryMaxWords": 25
+    },
+    "malformedRetries": 1,
+    "recon": {
+      "cut": false,
+      "edgeSlicesCount": false,
+      "sliceCeiling": 30
+    },
+    "reportAtInputTokens": 96000,
+    "samePlaceLines": 10,
+    "turns": {
+      "probe": 25,
+      "recon": 35,
+      "remainingTurnsTold": true,
+      "reportToolOnlyOnLastTurn": true
+    }
+  },
+  "endpoint": {
+    "kind": "fake",
+    "model": "fake-model"
+  },
+  "format": "codeclarity-ai-scan-record/1",
+  "mode": "companion",
+  "prompts": {
+    "merge": "e609ffb595442441039bf337314c270f941e2dd866cdcc5c2c5242886b00490b",
+    "probe": "106667fcf8c8b122e004645aba486a0800d406f4729abc758e8526ded6c9a8de",
+    "recon": "e5de345158a4fc221e616c048a219d4d172edc26e29a9ad8b4d032fddee57449",
+    "system": "c5dfff69eab1b91359dd46d522dd947a5cff55409e6692e057dfb411fa6d6ead",
+    "triage": "5255a7f487a2955de982622c0fdbd200463369446de26c3f196b55a83591e60a",
+    "verifier": "4d510cb3d6f042075f7e58da3fea620a48be6eae73c2d8e7e44d925d72919bf0"
+  },
+  "scanId": "00000000-0000-4000-8000-000000000529",
+  "sourceState": {
+    "fixture": "testdata/fixture-app",
+    "treeSha256": "9f3f8e8e800c5113d1b0ddd81a54e10b5c8188d7a06123e618ad737f3ed37b61"
+  }
+}

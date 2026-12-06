@@ -49,6 +49,15 @@ type Scan struct {
 	StartedOn      *time.Time     `bun:"started_on"`
 	EndedOn        *time.Time     `bun:"ended_on"`
 	HeartbeatAt    *time.Time     `bun:"heartbeat_at"`
+	// RunningMs counts time spent inside steps; waiting at a checkpoint is not counted.
+	RunningMs  int64   `bun:"running_ms"`
+	StopReason *string `bun:"stop_reason"`
+	// StepAttempt counts claims of the step in flight; a worker whose claim was taken over stops.
+	StepAttempt int        `bun:"step_attempt"`
+	RequeuedAt  *time.Time `bun:"requeued_at"`
+	// ProbeMs holds how long each model-driven step took, for the progress estimate.
+	ProbeMs  []int64   `bun:"probe_ms,type:jsonb"`
+	Progress *Progress `bun:"progress,type:jsonb"`
 	// Pipeline is the pipeline's state between steps (pipeline.State as JSON).
 	Pipeline json.RawMessage `bun:"pipeline,type:jsonb,nullzero"`
 }
@@ -56,8 +65,14 @@ type Scan struct {
 // Step names the work a step message runs; the pipeline defines every kind after the snapshot.
 type Step = pipeline.Step
 
-// StepSnapshot copies the analysis's checkout; the pipeline's steps follow it.
-const StepSnapshot = "snapshot"
+// Step kinds the runner handles itself; the pipeline defines the ones in between.
+const (
+	// StepSnapshot copies the analysis's checkout.
+	StepSnapshot = "snapshot"
+	StepFinish   = pipeline.StepFinish
+	// StepStop wraps up a stopped scan: merge and citation check on the findings so far.
+	StepStop = "stop"
+)
 
 // Checkpoint statuses.
 const (

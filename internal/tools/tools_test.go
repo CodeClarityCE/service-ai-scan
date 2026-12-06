@@ -124,3 +124,17 @@ func TestCwesOf(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestParseEdgeScanSplitsListenersFromRegistrations(t *testing.T) {
+	got := ParseEdgeScan("src/server.ts:15 codeclarity-edge-listener-http\nsrc/routes/a.ts:7 codeclarity-edge-registration-route\nno results")
+	if len(got) != 2 || !got[0].Listener || got[0].File != "src/server.ts" || got[0].Line != 15 || got[1].Listener {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestEdgeScanIsRefusedWithoutItsRules(t *testing.T) {
+	srv := &Server{Root: t.TempDir()}
+	if r := srv.Call(context.Background(), Request{Tool: EdgeScan, Input: []byte(`{"path":"."}`)}); r.Outcome != OutcomeRefused {
+		t.Fatalf("got %+v", r)
+	}
+}

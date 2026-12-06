@@ -17,7 +17,7 @@ type View struct {
 	Hypothesis string     `json:"hypothesis,omitempty"`
 	Pass       int        `json:"pass,omitempty"`
 	PassMax    int        `json:"passMax,omitempty"`
-	Progress   Progress   `json:"progress"`
+	Progress   Counts     `json:"progress"`
 }
 
 // SliceRef names a slice a form may pick.
@@ -82,7 +82,7 @@ type Decision struct {
 	Accepted []string `json:"accepted,omitempty"`
 	Rejected []string `json:"rejected,omitempty"`
 	// any
-	Guidance []GuidanceInput  `json:"guidance,omitempty"`
+	Guidance []GuidanceInput   `json:"guidance,omitempty"`
 	Marks    map[string]string `json:"marks,omitempty"`
 }
 
@@ -150,7 +150,7 @@ func (e *Engine) wait(st *State, kind string) (Outcome, error) {
 	st.Checkpoints++
 	v := buildView(st, kind)
 	v.Seq = st.Checkpoints
-	v.Progress = ProgressOf(st, kind, e.Now())
+	v.Progress = CountsOf(st)
 	if err := e.append("checkpoint.waiting", v); err != nil {
 		return Outcome{}, err
 	}
@@ -448,7 +448,9 @@ func CheckDecision(v View, d Decision) []string {
 		if strings.TrimSpace(g.Text) == "" {
 			errs = append(errs, "guidance needs text")
 		}
-		if m, ok := ids[g.Target.Kind]; !ok || g.Target.Kind == "gap" || !(m[g.Target.ID] || (g.Target.Kind == "slice" && active[g.Target.ID])) {
+		m, ok := ids[g.Target.Kind]
+		known := ok && g.Target.Kind != "gap" && (m[g.Target.ID] || (g.Target.Kind == "slice" && active[g.Target.ID]))
+		if !known {
 			errs = append(errs, fmt.Sprintf("guidance names unknown %s %s", g.Target.Kind, g.Target.ID))
 		}
 	}
@@ -466,7 +468,6 @@ func (e *Engine) apply(st *State, a Answer) (Outcome, error) {
 		return Outcome{}, UserError{"A checkpoint decision could not be applied: " + strings.Join(errs, "; ")}
 	}
 	d := a.Decision
-	st.DriverMs += a.DecisionMs
 	if err := e.append("checkpoint.answered", map[string]any{
 		"checkpointId": a.CheckpointID, "seq": a.View.Seq, "kind": d.Kind, "decision": d,
 		"decidedBy": a.DecidedBy, "decisionMs": a.DecisionMs, "whyCount": a.WhyCount,
@@ -588,7 +589,7 @@ func (e *Engine) applyTriage(st *State, d Decision) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
-	st.Queue = chosen
+	st.Queue, st.Picked = chosen, true
 	return e.nextIteration(st)
 }
 

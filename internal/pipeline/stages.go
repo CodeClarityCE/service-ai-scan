@@ -411,9 +411,6 @@ func (e *Engine) pass(ctx context.Context, st *State, step Step) (Outcome, error
 	if err != nil {
 		return Outcome{}, err
 	}
-	if res.outcome == OutcomeStopped {
-		return e.stopIteration(st)
-	}
 	it.Passes++
 	h.Passes = it.Passes
 	var fresh []string
@@ -456,17 +453,6 @@ func (e *Engine) pass(ctx context.Context, st *State, step Step) (Outcome, error
 		return next(Step{Kind: StepVerify, Key: fresh[0]})
 	}
 	return e.afterPass(st)
-}
-
-// stopIteration ends iteration when the scan is stopping; merge and the citation check still run.
-func (e *Engine) stopIteration(st *State) (Outcome, error) {
-	if st.Iteration != nil {
-		if err := e.endHypothesis(st, "scan-stopped"); err != nil {
-			return Outcome{}, err
-		}
-	}
-	st.StopAll, st.ToVerify = true, nil
-	return e.nextIteration(st)
 }
 
 func (e *Engine) nextFinding(st *State) string {
@@ -557,9 +543,6 @@ func (e *Engine) verify(ctx context.Context, st *State, key string) (Outcome, er
 	if err := e.append("verifier.verdict", map[string]any{"findingId": f.Key, "verdict": v}); err != nil {
 		return Outcome{}, err
 	}
-	if res.outcome == OutcomeStopped {
-		return e.stopIteration(st)
-	}
 	if v.Accepted && st.Iteration != nil {
 		st.Iteration.Accepted = true
 	}
@@ -613,7 +596,7 @@ func (e *Engine) merge(ctx context.Context, st *State) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
-	if len(groups) > 1 && !(e.StopRequested != nil && e.StopRequested()) {
+	if len(groups) > 1 {
 		var ids, lines []string
 		for _, g := range groups {
 			ids = append(ids, g.kept[0])
@@ -663,6 +646,7 @@ func (e *Engine) merge(ctx context.Context, st *State) (Outcome, error) {
 		}
 		sort.Slice(kept.Also, func(a, b int) bool { return findingNum(kept.Also[a]) < findingNum(kept.Also[b]) })
 	}
+	st.Merged = true
 	return next(Step{Kind: StepCitations})
 }
 
@@ -692,8 +676,19 @@ func findingNum(key string) int {
 var readHeader = regexp.MustCompile(`\(lines \d+-\d+ of (\d+)\)$`)
 var lineNumber = regexp.MustCompile(`^\s*\d+\| ?`)
 
-// citations checks each listed finding's citations against the source through read_file.
+// citations checks the citations, then waits at the findings checkpoint when there is anything to review.
 func (e *Engine) citations(ctx context.Context, st *State) (Outcome, error) {
+	if err := e.checkCitations(ctx, st); err != nil {
+		return Outcome{}, err
+	}
+	if len(st.listed()) == 0 {
+		return next(Step{Kind: StepFinish})
+	}
+	return e.wait(st, CheckpointFindings)
+}
+
+// checkCitations checks each listed finding's citations against the source through read_file.
+func (e *Engine) checkCitations(ctx context.Context, st *State) error {
 	squash := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	for _, f := range st.listed() {
 		if f.Checked {
@@ -707,7 +702,7 @@ func (e *Engine) citations(ctx context.Context, st *State) (Outcome, error) {
 			in, _ := json.Marshal(map[string]any{"path": c.File, "startLine": c.StartLine, "endLine": c.EndLine})
 			resp, err := e.callTool(ctx, "", 0, "", tools.ReadFile, in)
 			if err != nil {
-				return Outcome{}, err
+				return err
 			}
 			if resp.Outcome != tools.OutcomeOK {
 				flag("missing-file", c.File+": "+resp.Reason)
@@ -737,13 +732,10 @@ func (e *Engine) citations(ctx context.Context, st *State) (Outcome, error) {
 			f.Verdict = &Verdict{Summary: "Not verified: the scan stopped before its verifier probe.", Reason: "not verified: the scan stopped"}
 		}
 		if err := e.append("citation.check", map[string]any{"findingId": f.Key, "citations": len(f.Citations), "flags": f.CitationFlags}); err != nil {
-			return Outcome{}, err
+			return err
 		}
 	}
-	if len(st.listed()) == 0 {
-		return next(Step{Kind: StepFinish})
-	}
-	return e.wait(st, CheckpointFindings)
+	return nil
 }
 
 // finish writes the scan's end to the record.

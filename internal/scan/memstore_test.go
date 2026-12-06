@@ -2,23 +2,47 @@ package scan
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"sync"
+	"time"
 
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/google/uuid"
 )
 
 // memStore is an in-memory Store for runner tests.
 type memStore struct {
-	mu       sync.Mutex
-	scans    map[uuid.UUID]*Scan
-	analyses map[uuid.UUID]*Analysis
+	mu          sync.Mutex
+	scans       map[uuid.UUID]*Scan
+	analyses    map[uuid.UUID]*Analysis
+	checkpoints map[uuid.UUID]*Checkpoint
+	waiting     *Checkpoint
 }
 
 func (m *memStore) Get(_ context.Context, id uuid.UUID) (*Scan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c := *m.scans[id]
+	s, ok := m.scans[id]
+	if !ok {
+		return nil, sql.ErrNoRows
+	}
+	c := *s
 	return &c, nil
+}
+
+func (m *memStore) Exists(_ context.Context, id uuid.UUID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.scans[id]
+	return ok, nil
+}
+
+// remove deletes a scan row, as project or organization delete does.
+func (m *memStore) remove(id uuid.UUID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.scans, id)
 }
 
 func (m *memStore) Analysis(_ context.Context, id uuid.UUID) (*Analysis, error) {
@@ -26,8 +50,8 @@ func (m *memStore) Analysis(_ context.Context, id uuid.UUID) (*Analysis, error) 
 }
 
 func (m *memStore) running(id uuid.UUID, seq int) (*Scan, error) {
-	s := m.scans[id]
-	if s.StepSeq != seq || s.Status != StatusRunning {
+	s, ok := m.scans[id]
+	if !ok || s.StepSeq != seq || s.Status != StatusRunning {
 		return nil, ErrStale
 	}
 	return s, nil
@@ -52,7 +76,7 @@ func (m *memStore) Advance(_ context.Context, id uuid.UUID, seq int, next *Step,
 		return err
 	}
 	s.StepSeq++
-	s.NextStep, s.Status = next, status
+	s.NextStep, s.Status, s.StepAttempt = next, status, 0
 	return nil
 }
 
@@ -67,7 +91,28 @@ func (m *memStore) Fail(_ context.Context, id uuid.UUID, seq int, reason string)
 	return nil
 }
 
-func (m *memStore) Heartbeat(context.Context, uuid.UUID) error { return nil }
+func (m *memStore) Beat(_ context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil || s.StepAttempt != attempt {
+		return Beat{}, ErrStale
+	}
+	s.RunningMs += elapsed.Milliseconds()
+	return Beat{StopRequested: s.StopRequested, RunningMs: s.RunningMs}, nil
+}
+
+func (m *memStore) RequestStop(_ context.Context, id uuid.UUID, reason string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s := m.scans[id]; s.Status == StatusRunning {
+		s.StopRequested = true
+		if s.StopReason == nil {
+			s.StopReason = &reason
+		}
+	}
+	return nil
+}
 
 func (m *memStore) Admit(_ context.Context, limit int, publish func(Message) error) ([]uuid.UUID, error) {
 	m.mu.Lock()
@@ -93,4 +138,86 @@ func (m *memStore) Admit(_ context.Context, limit int, publish func(Message) err
 		}
 	}
 	return out, nil
+}
+
+func (m *memStore) Claim(_ context.Context, id uuid.UUID, seq int, _ time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return 0, err
+	}
+	s.StepAttempt++
+	return s.StepAttempt, nil
+}
+
+func (m *memStore) Requeue(context.Context, time.Time, func(Message) error) ([]uuid.UUID, error) {
+	return nil, nil
+}
+
+func (m *memStore) SaveProgress(context.Context, uuid.UUID, *time.Duration, PipelineProgress) error {
+	return nil
+}
+
+func (m *memStore) Commit(_ context.Context, id uuid.UUID, seq int, st *pipeline.State, next *Step, status string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return err
+	}
+	if st != nil {
+		s.Pipeline, _ = json.Marshal(st)
+	}
+	s.StepSeq++
+	s.NextStep, s.Status, s.StepAttempt = next, status, 0
+	return nil
+}
+
+func (m *memStore) Wait(_ context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return err
+	}
+	s.Pipeline, _ = json.Marshal(st)
+	s.StepSeq++
+	s.NextStep, s.Status, s.StepAttempt = nil, StatusWaitingForUser, 0
+	if m.checkpoints == nil {
+		m.checkpoints = map[uuid.UUID]*Checkpoint{}
+	}
+	cp := &Checkpoint{ID: uuid.New(), ScanID: id, Seq: view.Seq, Kind: view.Kind, Status: CheckpointWaiting, View: view}
+	m.checkpoints[cp.ID] = cp
+	m.waiting = cp
+	return nil
+}
+
+func (m *memStore) Checkpoint(_ context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp, ok := m.checkpoints[id]
+	if !ok || cp.ScanID != scanID {
+		return nil, sql.ErrNoRows
+	}
+	c := *cp
+	return &c, nil
+}
+
+// answer stores a decision on the waiting checkpoint and queues its apply step, as the API does.
+func (m *memStore) answer(id uuid.UUID, d pipeline.Decision, publish func(Message) error) error {
+	m.mu.Lock()
+	cp := m.waiting
+	s := m.scans[id]
+	if cp == nil || cp.Status != CheckpointWaiting || s.Status != StatusWaitingForUser {
+		m.mu.Unlock()
+		return ErrStale
+	}
+	ms, why := int64(1500), 1
+	cp.Status, cp.Decision, cp.DecisionMs, cp.WhyCount = CheckpointAnswered, &d, &ms, &why
+	s.Status, s.StepSeq, s.NextStep = StatusRunning, s.StepSeq+1, &Step{Kind: pipeline.StepApply, CheckpointID: cp.ID.String()}
+	m.waiting = nil
+	seq := s.StepSeq
+	m.mu.Unlock()
+	return publish(Message{ScanID: id, Seq: seq})
 }

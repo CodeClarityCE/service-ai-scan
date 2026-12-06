@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CodeClarityCE/service-ai-scan/internal/fixture"
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
+	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/service-ai-scan/internal/record"
 	"github.com/CodeClarityCE/service-ai-scan/internal/source"
 	"github.com/CodeClarityCE/service-ai-scan/internal/tools"
@@ -27,6 +29,8 @@ type harness struct {
 	queue  []Message
 	logs   *bytes.Buffer
 	fake   *model.Fake
+	// decide answers checkpoints during drain; nil leaves the scan waiting.
+	decide func(pipeline.View) pipeline.Decision
 }
 
 // newHarness builds a runner over a checkout holding the canary, with a real tools server on a socket.
@@ -67,7 +71,6 @@ func newHarness(t *testing.T, replies func(model.Request, int) ([]model.Block, s
 		RecordsDir: t.TempDir(), ScratchDir: scratch, DownloadPath: download,
 		Publish: func(m Message) error { h.queue = append(h.queue, m); return nil },
 		Log:     logger, Now: time.Now, Header: map[string]any{"service": map[string]string{"version": "test"}},
-		MaxToolTurns: 5, ToolResultMaxBytes: 4096,
 	}
 	return h
 }
@@ -78,13 +81,48 @@ func (h *harness) drain(t *testing.T) {
 	if _, err := h.store.Admit(context.Background(), 1, h.runner.Publish); err != nil {
 		t.Fatal(err)
 	}
-	for len(h.queue) > 0 {
-		m := h.queue[0]
-		h.queue = h.queue[1:]
-		if err := h.runner.Handle(context.Background(), m); err != nil {
+	for {
+		for len(h.queue) > 0 {
+			m := h.queue[0]
+			h.queue = h.queue[1:]
+			if err := h.runner.Handle(context.Background(), m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cp := h.store.waiting
+		if h.decide == nil || cp == nil {
+			return
+		}
+		if err := h.store.answer(h.scan, h.decide(cp.View), h.runner.Publish); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// newFixtureHarness scans a copy of testdata/fixture-app, with the canary planted in its server file,
+// on the scripted fake endpoint; the scripted person answers every checkpoint.
+func newFixtureHarness(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t, fixture.Script)
+	sc := h.store.scans[h.scan]
+	a := h.store.analyses[*sc.AnalysisID]
+	checkout := filepath.Join(h.runner.DownloadPath, sc.OrganizationID.String(), "projects", sc.ProjectID.String(), *a.Commit)
+	if err := os.RemoveAll(checkout); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(checkout, os.DirFS("../../testdata/fixture-app")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(checkout, "src", "server.ts"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("// " + canary + "\n")
+	_ = f.Close()
+	h.runner.Tools = fixture.Tools{Next: h.runner.Tools}
+	d := &fixture.Driver{}
+	h.decide = d.Decide
+	return h
 }
 
 // readsTheSecret has the model read the file, then echo what it read.
@@ -98,40 +136,23 @@ func readsTheSecret(req model.Request, i int) ([]model.Block, string) {
 	}
 }
 
-func TestFakeScanRunsToFinished(t *testing.T) {
-	h := newHarness(t, readsTheSecret)
-	h.drain(t)
-	s := h.store.scans[h.scan]
-	if s.Status != StatusFinished || s.StepSeq != 4 {
-		t.Fatalf("scan ended %s at seq %d", s.Status, s.StepSeq)
-	}
-	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, h.scan.String(), "record"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var types []string
-	for _, e := range rec.Events {
-		types = append(types, e.Type)
-	}
-	want := "probe.started model.exchange tool.call model.exchange probe.finished scan.finished"
-	if strings.Join(types, " ") != want {
-		t.Fatalf("events %v", types)
-	}
-	if rec.Header["sourceState"].(map[string]any)["archiveSha256"] != *s.SourceSHA256 {
-		t.Fatal("record header must pin the archive sha256")
-	}
-	// The tool result reached the model wrapped as data.
-	sent := h.fake.Requests()[1].Messages[2].Content[0].Content
-	if !strings.Contains(sent, canary) || !strings.HasPrefix(sent, "<<<PROJECT DATA ") {
-		t.Fatalf("tool result sent as %q", sent)
-	}
-}
-
 func TestLogsNeverHoldSource(t *testing.T) {
-	h := newHarness(t, readsTheSecret)
+	h := newFixtureHarness(t)
 	h.drain(t)
-	if h.logs.Len() == 0 {
-		t.Fatal("expected logs")
+	if h.store.scans[h.scan].Status != StatusFinished {
+		t.Fatalf("scan ended %s", h.store.scans[h.scan].Status)
+	}
+	// The model read the canary, so it is in the record but must not be in the logs.
+	sent := false
+	for _, r := range h.fake.Requests() {
+		for _, m := range r.Messages {
+			for _, c := range m.Content {
+				sent = sent || strings.Contains(c.Content, canary)
+			}
+		}
+	}
+	if !sent {
+		t.Fatal("the canary never reached the model, so the test proves nothing")
 	}
 	if strings.Contains(h.logs.String(), canary) {
 		t.Fatalf("source text reached the logs:\n%s", h.logs.String())
@@ -149,34 +170,113 @@ func TestMissingCheckoutFailsWithRunAnalysisFirst(t *testing.T) {
 }
 
 func TestStaleMessageIsDropped(t *testing.T) {
-	h := newHarness(t, readsTheSecret)
+	h := newFixtureHarness(t)
 	h.drain(t)
+	n := len(h.fake.Requests())
 	if err := h.runner.Handle(context.Background(), Message{ScanID: h.scan, Seq: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if len(h.fake.Requests()) != 2 {
+	if len(h.fake.Requests()) != n {
 		t.Fatal("a stale message must not run a step again")
 	}
 }
 
 func TestToolsDownFailsTheScan(t *testing.T) {
-	h := newHarness(t, readsTheSecret)
-	h.runner.Tools = &tools.Client{Socket: filepath.Join(t.TempDir(), "none.sock"), MaxBytes: 4096}
+	h := newFixtureHarness(t)
+	h.runner.Tools = fixture.Tools{Next: &tools.Client{Socket: filepath.Join(t.TempDir(), "none.sock"), MaxBytes: 4096}}
 	h.drain(t)
 	if s := h.store.scans[h.scan]; s.Status != StatusFailed || !strings.Contains(*s.FailureReason, "tools container") {
 		t.Fatalf("got %s %v", s.Status, s.FailureReason)
 	}
 }
 
-func TestProbeStopsAtTurnLimit(t *testing.T) {
+func TestReconHas35TurnsAndOnlyTheReportToolOnTheLast(t *testing.T) {
 	h := newHarness(t, func(model.Request, int) ([]model.Block, string) {
 		return []model.Block{{Type: model.BlockToolUse, ID: "c", Name: "list_directory", Input: []byte(`{"path":"."}`)}}, model.StopToolUse
 	})
 	h.drain(t)
-	if n := len(h.fake.Requests()); n != 5 {
-		t.Fatalf("got %d model turns, want 5", n)
+	reqs := h.fake.Requests()
+	if len(reqs) != 35 {
+		t.Fatalf("got %d model turns, want 35", len(reqs))
 	}
-	if h.store.scans[h.scan].Status != StatusFinished {
-		t.Fatal("a probe at its turn limit still ends")
+	last := reqs[34]
+	if len(last.Tools) != 1 || last.Tools[0].Name != pipeline.ToolSlices {
+		t.Fatalf("last turn offered %v", last.Tools)
 	}
+	note := last.Messages[len(last.Messages)-1].Content
+	if !strings.Contains(note[len(note)-1].Text, "This is your last turn") {
+		t.Fatal("the model must be told it is on its last turn")
+	}
+	if !strings.Contains(reqs[0].Messages[0].Content[1].Text, "You have 35 tool turns left") {
+		t.Fatalf("the model must be told its turns: %q", reqs[0].Messages[0].Content[1].Text)
+	}
+	// A recon that never reports leaves no slices and waits at the recon checkpoint.
+	if s := h.store.scans[h.scan]; s.Status != StatusWaitingForUser || h.store.waiting.Kind != pipeline.CheckpointRecon {
+		t.Fatalf("scan is %s", s.Status)
+	}
+}
+
+// quietLogs fails when a log line is a warning or worse.
+func quietLogs(t *testing.T, logs string) {
+	t.Helper()
+	for _, l := range []string{`"level":"warning"`, `"level":"error"`} {
+		if strings.Contains(logs, l) {
+			t.Fatalf("expected no warnings or errors, got:\n%s", logs)
+		}
+	}
+}
+
+func TestStepEndsQuietlyWhenScanIsDeletedMidProbe(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(req model.Request, i int) ([]model.Block, string) {
+		// The project is deleted while the model is thinking.
+		h.store.remove(h.scan)
+		return readsTheSecret(req, i)
+	})
+	org := h.store.scans[h.scan].OrganizationID
+	h.drain(t)
+	if len(h.fake.Requests()) != 1 {
+		t.Fatalf("got %d model turns after the scan was deleted", len(h.fake.Requests()))
+	}
+	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, org.String(), h.scan.String(), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := rec.Events[len(rec.Events)-1]; last.Type != "probe.started" {
+		t.Fatalf("record got writes after the scan was deleted: %v", rec.Events)
+	}
+	quietLogs(t, h.logs.String())
+}
+
+func TestStepEndsQuietlyWhenScanIsDeletedBeforeItRuns(t *testing.T) {
+	h := newHarness(t, readsTheSecret)
+	if _, err := h.store.Admit(context.Background(), 1, h.runner.Publish); err != nil {
+		t.Fatal(err)
+	}
+	h.store.remove(h.scan)
+	h.drain(t)
+	entries, _ := os.ReadDir(h.runner.RecordsDir)
+	if len(entries) != 0 {
+		t.Fatalf("a deleted scan got a records folder: %v", entries)
+	}
+	quietLogs(t, h.logs.String())
+}
+
+func TestFailingStepEndsQuietlyWhenScanIsDeleted(t *testing.T) {
+	var h *harness
+	h = newHarness(t, func(model.Request, int) ([]model.Block, string) {
+		// The endpoint errors after the project was deleted.
+		h.store.remove(h.scan)
+		return nil, ""
+	})
+	org := h.store.scans[h.scan].OrganizationID
+	h.drain(t)
+	rec, err := record.Read(filepath.Join(h.runner.RecordsDir, org.String(), h.scan.String(), "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := rec.Events[len(rec.Events)-1]; last.Type != "probe.started" {
+		t.Fatalf("record got writes after the scan was deleted: %v", rec.Events)
+	}
+	quietLogs(t, h.logs.String())
 }
