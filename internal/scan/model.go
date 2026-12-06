@@ -60,6 +60,8 @@ type Scan struct {
 	// ProbeMs holds how long each model-driven step took, for the progress estimate.
 	ProbeMs  []int64   `bun:"probe_ms,type:jsonb"`
 	Progress *Progress `bun:"progress,type:jsonb"`
+	// RecordDeletedAt is when the reaper deleted the record and source archive; the rows stay.
+	RecordDeletedAt *time.Time `bun:"record_deleted_at"`
 	// Pipeline is the pipeline's state between steps (pipeline.State as JSON).
 	Pipeline json.RawMessage `bun:"pipeline,type:jsonb,nullzero"`
 }

@@ -15,7 +15,22 @@ One image, two containers per replica pair:
 
 A step checks that its scan row still exists before each write and ends quietly once
 it is gone. Records sit at `<records>/<organization>/<scan>/`; every minute the reaper
-removes the folders of scans whose row was deleted with their project or organization.
+removes the folders of scans whose row was deleted with their project or organization,
+and deletes the record and source archive of scans that ended more than
+`AI_SCAN_RECORD_RETENTION_DAYS` ago, setting `record_deleted_at` (rows, findings and
+reviews stay). The cutoff is worked out on every run, so a lowered value applies to
+existing records.
+
+The API has no access to the records volume. To download a record it calls the
+worker's record server (`GET /records/<organization>/<scan>` on
+`AI_SCAN_RECORDS_ADDR`, internal network only) with a token that is valid for one
+scan for at most 5 minutes: `<unix expiry>.<hex HMAC-SHA256>` over
+`<organization>.<scan>.<unix expiry>`, keyed by HMAC-SHA256 of
+`codeclarity ai-scan record download v1` under `SECRETS_ENCRYPTION_KEY`. The answer
+is a `.tar.zst` of the record and `source.tar.gz`. Without the key the server stays off.
+
+Logs carry ids, step, token counts, timings and outcomes only; an endpoint's error
+message is cut to its status and first 200 characters (`model.ErrorDetail`).
 
 ## Settings
 
@@ -27,6 +42,9 @@ removes the folders of scans whose row was deleted with their project or organiz
 | `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                                     |
 | `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                          |
 | `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                                     |
+| `AI_SCAN_RECORD_RETENTION_DAYS` | `90`                                | Days a record is kept after its scan ends                            |
+| `AI_SCAN_RECORDS_ADDR`          | `:8090`                             | Where the record server listens for the API                          |
+| `SECRETS_ENCRYPTION_KEY`        |                                     | 64 hex characters, shared with the API; signs downloads              |
 | `DOWNLOAD_PATH`                 | `/private`                          | Analysis checkouts, mounted read-only                                |
 | `AI_SCAN_EDGE_RULES`            | `/opt/ai-scan/edge-rules/edge.yaml` | Semgrep rules of the harness's edge scan (tools container)           |
 

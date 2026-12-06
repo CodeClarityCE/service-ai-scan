@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/fixture"
 	"github.com/CodeClarityCE/service-ai-scan/internal/model"
@@ -300,6 +301,31 @@ func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
 	got := fmt.Sprintf("%d %d %d %d", *pp.HypothesesLeft, *pp.CurrentPass, *pp.MaxPasses, *pp.ProbesLeft)
 	if got != "10 1 12 121" {
 		t.Fatalf("counts %s", got)
+	}
+}
+
+func TestProgressNamesTheIteratedHypothesis(t *testing.T) {
+	h := newFixtureHarness(t)
+	answers, decide := 0, h.decide
+	h.decide = func(v pipeline.View) pipeline.Decision {
+		answers++
+		if answers == 2 {
+			h.decide = nil
+		}
+		return decide(v)
+	}
+	h.drain(t)
+	sc := h.store.scans[h.scan]
+	pp, err := PipelineCounts(context.Background(), sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp.Hypothesis == nil || pp.Hypothesis.Key == "" || pp.Hypothesis.Summary == "" {
+		t.Fatalf("hypothesis %+v", pp.Hypothesis)
+	}
+	raw, _ := json.Marshal(buildProgress(sc, 0, time.Now(), pp))
+	if !strings.Contains(string(raw), `"hypothesis":{"key":"`+pp.Hypothesis.Key+`","summary":`) {
+		t.Fatalf("progress %s", raw)
 	}
 }
 
