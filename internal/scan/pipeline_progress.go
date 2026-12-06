@@ -18,5 +18,12 @@ func PipelineCounts(_ context.Context, sc *Scan) (PipelineProgress, error) {
 	if c.Pass > 0 {
 		pp.CurrentPass = &c.Pass
 	}
+	if st.Iteration != nil {
+		for _, hy := range st.Hypotheses {
+			if hy.Key == st.Iteration.Hypothesis {
+				pp.Hypothesis = &ProgressHypothesis{Key: hy.Key, Summary: hy.Summary}
+			}
+		}
+	}
 	return pp, nil
 }
