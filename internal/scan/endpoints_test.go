@@ -157,7 +157,7 @@ func TestEndpointForBuildsTheScansFrozenEndpoint(t *testing.T) {
 		t.Fatalf("got %#v", ep)
 	}
 	settings := ep.Settings()
-	if settings["id"] != id.String() || settings["name"] != "Lab" || settings["seed"] == nil {
+	if settings["id"] != id.String() || settings["name"] != "Lab" || settings["sampling"] != "modelfile" {
 		t.Fatalf("settings %v", settings)
 	}
 	if _, err := EndpointFor(loopbackPolicy(), nil)(&Scan{}); err == nil {

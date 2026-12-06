@@ -80,8 +80,17 @@ func TestOllamaSendParsesToolCalls(t *testing.T) {
 		t.Fatalf("got %+v", ex)
 	}
 	msgs := sent["messages"].([]any)
-	if msgs[0].(map[string]any)["role"] != "system" || sent["seed"].(float64) != ollamaSeed {
+	if msgs[0].(map[string]any)["role"] != "system" {
 		t.Fatalf("sent %v", sent)
+	}
+	// The operator's Modelfile sets sampling; the service overrides none of it.
+	for _, k := range []string{"temperature", "top_p", "seed"} {
+		if _, ok := sent[k]; ok {
+			t.Fatalf("sent a %s override", k)
+		}
+	}
+	if s := o.Settings(); s["seed"] != nil || s["temperature"] != nil || s["sampling"] != "modelfile" {
+		t.Fatalf("settings %v", s)
 	}
 }
 
