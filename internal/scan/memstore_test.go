@@ -193,6 +193,25 @@ func (m *memStore) Wait(_ context.Context, id uuid.UUID, seq int, st *pipeline.S
 	return nil
 }
 
+func (m *memStore) AnswerItself(_ context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View, d pipeline.Decision) (Step, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, err := m.running(id, seq)
+	if err != nil {
+		return Step{}, err
+	}
+	if m.checkpoints == nil {
+		m.checkpoints = map[uuid.UUID]*Checkpoint{}
+	}
+	cp := &Checkpoint{ID: uuid.New(), ScanID: id, Seq: view.Seq, Kind: view.Kind, Status: CheckpointAnswered, View: view, Decision: &d}
+	m.checkpoints[cp.ID] = cp
+	step := Step{Kind: pipeline.StepApply, CheckpointID: cp.ID.String()}
+	s.Pipeline, _ = json.Marshal(st)
+	s.StepSeq++
+	s.NextStep, s.StepAttempt = &step, 0
+	return step, nil
+}
+
 func (m *memStore) Checkpoint(_ context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

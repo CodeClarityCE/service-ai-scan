@@ -175,6 +175,12 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	case kind == StepStop:
 		status = StatusStopped
 		err = r.Store.Commit(ctx, sc.ID, msg.Seq, st, nil, status)
+	case out.Wait != nil && sc.Mode == ModeUnattended:
+		// Unattended: the service answers with the pass decision and goes on to apply it.
+		var next Step
+		next, err = r.Store.AnswerItself(ctx, sc.ID, msg.Seq, st, *out.Wait, pipeline.PassDecision(*out.Wait))
+		out.Next = &next
+		log.WithFields(logrus.Fields{"checkpoint_seq": out.Wait.Seq, "kind": out.Wait.Kind}).Info("checkpoint answered with the pass decision")
 	case out.Wait != nil:
 		status = StatusWaitingForUser
 		err = r.Store.Wait(ctx, sc.ID, msg.Seq, st, *out.Wait)
@@ -307,6 +313,8 @@ func (r *Runner) answer(ctx context.Context, scanID uuid.UUID, step Step) (*pipe
 		return nil, errNoCheckpoint
 	}
 	a := &pipeline.Answer{CheckpointID: cp.ID.String(), View: cp.View, Decision: *cp.Decision}
+	// A checkpoint nobody answered was answered by the service (unattended mode).
+	a.DecidedBy = "service"
 	if cp.AnsweredBy != nil {
 		a.DecidedBy = cp.AnsweredBy.String()
 	}
