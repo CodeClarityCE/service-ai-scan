@@ -9,6 +9,7 @@ import (
 	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
 	"github.com/CodeClarityCE/utility-boilerplates/testdeps"
 	"github.com/google/uuid"
+	"github.com/uptrace/bun"
 )
 
 // schema is the part of the API's tables the store touches (see api AddAiScans).
@@ -27,6 +28,9 @@ var schema = []string{
 	`ALTER TABLE "ai_scan" ADD "pipeline" jsonb`,
 	`ALTER TABLE "ai_scan_hypothesis" ADD "detail" jsonb`,
 	`ALTER TABLE "ai_scan_checkpoint" ADD "decision_ms" integer, ADD "why_count" integer`,
+	// The audit log the API reads (see api CreateCodeclarityBetaBaseline and AddOrganizationTokens).
+	`ALTER TABLE project ADD "name" varchar`,
+	`CREATE TABLE "log" ("id" uuid DEFAULT uuid_generate_v4() NOT NULL, "action_severity" integer NOT NULL, "action_class" character varying(25) NOT NULL, "action" character varying(50) NOT NULL, "description" text NOT NULL, "blame_on_email" character varying(100), "created_on" timestamp with time zone NOT NULL, "organization_id" character varying NOT NULL, "blame_on" character varying, "organizationId" uuid, "blame_on_token_id" uuid, "blame_on_token_name" character varying(100))`,
 }
 
 func testStore(t *testing.T) *DBStore {
@@ -141,5 +145,76 @@ func TestExistsIsFalseOnceTheScanRowIsDeleted(t *testing.T) {
 	}
 	if ok, err := s.Exists(context.Background(), id); err != nil || ok {
 		t.Fatalf("got %v, %v for a deleted scan", ok, err)
+	}
+}
+
+// auditLog is the scan organization's audit log as action: description, oldest first.
+func auditLog(t *testing.T, s *DBStore, id uuid.UUID) []string {
+	t.Helper()
+	var rows []struct {
+		Action      string
+		Class       string
+		Severity    int
+		Description string
+	}
+	err := s.DB.NewRaw(`SELECT l.action, l.action_class AS class, l.action_severity AS severity, l.description
+		FROM log l JOIN ai_scan s ON l.organization_id = s."organizationId"::text AND l."organizationId" = s."organizationId"
+		WHERE s.id = ? ORDER BY l.created_on`, id).Scan(context.Background(), &rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		if r.Class != "AiScan" || r.Severity != 0 {
+			t.Fatalf("entry %+v must be class AiScan at Low", r)
+		}
+		got = append(got, r.Action+": "+r.Description)
+	}
+	return got
+}
+
+func TestFailuresAndServiceStopsAreAudited(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	ids := queue(t, s, 3)
+	project := uuid.New()
+	if _, err := s.DB.Exec(`INSERT INTO project (id, type, name) VALUES (?, 'FILE', 'shop')`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE ai_scan SET "projectId" = ? WHERE id IN (?)`, project, bun.List(ids)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Admit(ctx, 3, func(Message) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Fail(ctx, ids[0], 1, "model said: SELECT * FROM users"); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditLog(t, s, ids[0]); len(got) != 1 || got[0] != "AiScanFailed: An AI scan of project shop failed." {
+		t.Fatalf("got %q", got)
+	}
+
+	// The service stops a scan on its own, with the reason it gave.
+	if err := s.RequestStop(ctx, ids[1], ReasonTimeCap); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(ctx, ids[1], 1, nil, nil, StatusStopped); err != nil {
+		t.Fatal(err)
+	}
+	want := "AiScanStopped: An AI scan of project shop was stopped: " + ReasonTimeCap
+	if got := auditLog(t, s, ids[1]); len(got) != 1 || got[0] != want {
+		t.Fatalf("got %q", got)
+	}
+
+	// A user's stop is audited by the API when asked, so ending it adds nothing.
+	if _, err := s.DB.Exec(`UPDATE ai_scan SET stop_requested = true, stop_reason = 'Stopped by a user.', "stoppedById" = ? WHERE id = ?`, uuid.New(), ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Advance(ctx, ids[2], 1, nil, StatusStopped); err != nil {
+		t.Fatal(err)
+	}
+	if got := auditLog(t, s, ids[2]); len(got) != 0 {
+		t.Fatalf("got %q", got)
 	}
 }

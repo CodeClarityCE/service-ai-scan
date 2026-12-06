@@ -86,7 +86,13 @@ func (s *DBStore) SetSource(ctx context.Context, id uuid.UUID, seq int, commit, 
 }
 
 func (s *DBStore) Advance(ctx context.Context, id uuid.UUID, seq int, next *Step, status string) error {
-	q := s.DB.NewUpdate().Model((*Scan)(nil)).
+	return s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		return s.advance(ctx, tx, id, seq, next, status)
+	})
+}
+
+func (s *DBStore) advance(ctx context.Context, tx bun.Tx, id uuid.UUID, seq int, next *Step, status string) error {
+	q := tx.NewUpdate().Model((*Scan)(nil)).
 		Set("step_seq = step_seq + 1").Set("next_step = ?", next).Set("status = ?", status).
 		Set("heartbeat_at = ?", s.Now()).Set("step_attempt = 0").Set("requeued_at = NULL")
 	if next != nil {
@@ -95,18 +101,63 @@ func (s *DBStore) Advance(ctx context.Context, id uuid.UUID, seq int, next *Step
 		q = q.Set("ended_on = ?", s.Now())
 	}
 	res, err := q.Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
-	return checkOne(res, err)
+	if err := checkOne(res, err); err != nil {
+		return err
+	}
+	return s.auditEnd(ctx, tx, id, status)
 }
 
 func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string) error {
 	if len(reason) > 500 {
 		reason = reason[:500]
 	}
-	res, err := s.DB.NewUpdate().Model((*Scan)(nil)).
-		Set("status = ?", StatusFailed).Set("failure_reason = ?", reason).
-		Set("next_step = NULL").Set("ended_on = ?", s.Now()).
-		Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
-	return checkOne(res, err)
+	return s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewUpdate().Model((*Scan)(nil)).
+			Set("status = ?", StatusFailed).Set("failure_reason = ?", reason).
+			Set("next_step = NULL").Set("ended_on = ?", s.Now()).
+			Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
+		if err := checkOne(res, err); err != nil {
+			return err
+		}
+		return s.auditEnd(ctx, tx, id, StatusFailed)
+	})
+}
+
+// auditEnd writes the organization's audit entry for a scan that failed, or that the service
+// stopped on its own; the API audits a user's stop when it is asked. No failure details or
+// source text go in: a stop reason is one of the service's fixed sentences.
+func (s *DBStore) auditEnd(ctx context.Context, tx bun.Tx, id uuid.UUID, status string) error {
+	if status != StatusFailed && status != StatusStopped {
+		return nil
+	}
+	var row struct {
+		Org     uuid.UUID      `bun:"org"`
+		Project sql.NullString `bun:"project"`
+		ByUser  bool           `bun:"by_user"`
+		Reason  sql.NullString `bun:"reason"`
+	}
+	err := tx.NewRaw(`SELECT s."organizationId" AS org, p.name AS project, s."stoppedById" IS NOT NULL AS by_user, s.stop_reason AS reason
+		FROM ai_scan s LEFT JOIN project p ON p.id = s."projectId" WHERE s.id = ?`, id).Scan(ctx, &row)
+	if err != nil {
+		return err
+	}
+	scan := "An AI scan"
+	if row.Project.Valid {
+		scan += " of project " + row.Project.String
+	}
+	action, description := "AiScanFailed", scan+" failed."
+	if status == StatusStopped {
+		if row.ByUser {
+			return nil
+		}
+		action, description = "AiScanStopped", scan+" was stopped."
+		if row.Reason.Valid {
+			description = scan + " was stopped: " + row.Reason.String
+		}
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO log (action, action_class, action_severity, description, created_on, organization_id, "organizationId")
+		VALUES (?, 'AiScan', 0, ?, ?, ?, ?)`, action, description, s.Now(), row.Org.String(), row.Org)
+	return err
 }
 
 func (s *DBStore) Beat(ctx context.Context, id uuid.UUID, seq, attempt int, elapsed time.Duration) (Beat, error) {

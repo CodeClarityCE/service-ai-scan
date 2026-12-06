@@ -41,7 +41,10 @@ func (s *DBStore) Commit(ctx context.Context, id uuid.UUID, seq int, st *pipelin
 			q = q.Set("ended_on = ?", s.Now())
 		}
 		res, err := q.Where("id = ? AND step_seq = ? AND status = ?", id, seq, StatusRunning).Exec(ctx)
-		return checkOne(res, err)
+		if err := checkOne(res, err); err != nil {
+			return err
+		}
+		return s.auditEnd(ctx, tx, id, status)
 	})
 }
 
