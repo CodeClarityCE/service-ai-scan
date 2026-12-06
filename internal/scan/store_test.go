@@ -121,3 +121,17 @@ func TestAnalysisJoinsProjectType(t *testing.T) {
 		t.Fatalf("got %+v, %v", a, err)
 	}
 }
+
+func TestExistsIsFalseOnceTheScanRowIsDeleted(t *testing.T) {
+	s := testStore(t)
+	id := queue(t, s, 1)[0]
+	if ok, err := s.Exists(context.Background(), id); err != nil || !ok {
+		t.Fatalf("got %v, %v for a queued scan", ok, err)
+	}
+	if _, err := s.DB.Exec(`DELETE FROM ai_scan WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Exists(context.Background(), id); err != nil || ok {
+		t.Fatalf("got %v, %v for a deleted scan", ok, err)
+	}
+}

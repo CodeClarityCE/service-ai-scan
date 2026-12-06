@@ -13,6 +13,10 @@ One image, two containers per replica pair:
   scan's source mounted read-only; it runs `read_file`, `list_directory`, ripgrep and
   Semgrep for the worker over a Unix socket.
 
+A step checks that its scan row still exists before each write and ends quietly once
+it is gone. Records sit at `<records>/<organization>/<scan>/`; every minute the reaper
+removes the folders of scans whose row was deleted with their project or organization.
+
 ## Settings
 
 | Variable                        | Default                         | Meaning                                                     |

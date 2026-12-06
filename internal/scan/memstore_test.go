@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"database/sql"
 	"sync"
 	"time"
 
@@ -18,8 +19,26 @@ type memStore struct {
 func (m *memStore) Get(_ context.Context, id uuid.UUID) (*Scan, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	c := *m.scans[id]
+	s, ok := m.scans[id]
+	if !ok {
+		return nil, sql.ErrNoRows
+	}
+	c := *s
 	return &c, nil
+}
+
+func (m *memStore) Exists(_ context.Context, id uuid.UUID) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.scans[id]
+	return ok, nil
+}
+
+// remove deletes a scan row, as project or organization delete does.
+func (m *memStore) remove(id uuid.UUID) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.scans, id)
 }
 
 func (m *memStore) Analysis(_ context.Context, id uuid.UUID) (*Analysis, error) {
@@ -27,8 +46,8 @@ func (m *memStore) Analysis(_ context.Context, id uuid.UUID) (*Analysis, error) 
 }
 
 func (m *memStore) running(id uuid.UUID, seq int) (*Scan, error) {
-	s := m.scans[id]
-	if s.StepSeq != seq || s.Status != StatusRunning {
+	s, ok := m.scans[id]
+	if !ok || s.StepSeq != seq || s.Status != StatusRunning {
 		return nil, ErrStale
 	}
 	return s, nil

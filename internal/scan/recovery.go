@@ -119,5 +119,5 @@ func (r *Runner) stop(ctx context.Context, sc *Scan, log logrus.FieldLogger) err
 		reason = *sc.StopReason
 	}
 	log.WithField("stop_reason", reason).Info("scan stopped")
-	return r.appendIfRecorded(sc, "scan.stopped", map[string]any{"status": StatusStopped, "reason": reason})
+	return r.appendIfRecorded(ctx, sc, "scan.stopped", map[string]any{"status": StatusStopped, "reason": reason})
 }

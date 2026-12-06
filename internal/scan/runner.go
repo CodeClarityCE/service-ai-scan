@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,16 +55,65 @@ func (e errUser) Error() string { return e.msg }
 // ErrRunAnalysisFirst is the failure when a scan's checkout is gone.
 var ErrRunAnalysisFirst = errUser{"The analysis checkout is gone: run an analysis first."}
 
-func (r *Runner) scanDir(id uuid.UUID) string   { return filepath.Join(r.RecordsDir, id.String()) }
-func (r *Runner) archive(id uuid.UUID) string   { return filepath.Join(r.scanDir(id), "source.tar.gz") }
-func (r *Runner) recordDir(id uuid.UUID) string { return filepath.Join(r.scanDir(id), "record") }
+// ErrScanGone means the scan row was deleted mid-step, so the step ends without writing anything.
+var ErrScanGone = errors.New("scan was deleted")
+
+// alive returns ErrScanGone once the scan row is gone; every write of a step checks it first.
+func (r *Runner) alive(ctx context.Context, id uuid.UUID) error {
+	ok, err := r.Store.Exists(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrScanGone
+	}
+	return nil
+}
+
+// scanRecord appends to a scan's record only while its row exists.
+type scanRecord struct {
+	w     *record.Writer
+	alive func() error
+}
+
+func (s scanRecord) Append(eventType string, data any) (record.Event, error) {
+	if err := s.alive(); err != nil {
+		return record.Event{}, err
+	}
+	return s.w.Append(eventType, data)
+}
+
+// openRecord opens the scan's record for appends guarded by its row.
+func (r *Runner) openRecord(ctx context.Context, sc *Scan) (scanRecord, error) {
+	if err := r.alive(ctx, sc.ID); err != nil {
+		return scanRecord{}, err
+	}
+	w, err := record.Open(r.recordDir(sc), r.Now)
+	if err != nil {
+		return scanRecord{}, err
+	}
+	return scanRecord{w: w, alive: func() error { return r.alive(ctx, sc.ID) }}, nil
+}
+
+// ScanDir is where a scan's record and source archive live: one folder per organization, then per scan.
+func ScanDir(recordsDir string, org, scan uuid.UUID) string {
+	return filepath.Join(recordsDir, org.String(), scan.String())
+}
+
+func (r *Runner) scanDir(sc *Scan) string   { return ScanDir(r.RecordsDir, sc.OrganizationID, sc.ID) }
+func (r *Runner) archive(sc *Scan) string   { return filepath.Join(r.scanDir(sc), "source.tar.gz") }
+func (r *Runner) recordDir(sc *Scan) string { return filepath.Join(r.scanDir(sc), "record") }
 
 // Handle runs the step a message names. Stale messages are dropped.
 func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	log := r.Log.WithFields(logrus.Fields{"scan_id": msg.ScanID, "seq": msg.Seq})
 	sc, err := r.Store.Get(ctx, msg.ScanID)
+	if errors.Is(err, sql.ErrNoRows) {
+		log.Info("scan was deleted; step message dropped")
+		return nil
+	}
 	if err != nil {
-		log.WithError(err).Warn("scan not found for step message")
+		log.WithError(err).Warn("could not read the scan for a step message")
 		return nil
 	}
 	if sc.Status != StatusRunning || sc.StepSeq != msg.Seq || sc.NextStep == nil {
@@ -84,7 +134,7 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	if attempt > 1 {
 		// The events since the last step's end belong to a cut-off attempt; the step reruns from its start.
 		log.WithField("attempt", attempt).Info("step resumed after a lost worker")
-		if err := r.appendIfRecorded(sc, "step.abandoned", map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}); err != nil {
+		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}); err != nil {
 			return r.fail(ctx, sc, kind, err, log)
 		}
 	}
@@ -103,8 +153,8 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	log.Info("step started")
 	next, status, err := r.run(ctx, sc, kind, log)
 	switch {
-	case errors.Is(err, errSuperseded):
-		log.Info("step taken over or scan gone; this worker stops")
+	case errors.Is(err, errSuperseded), errors.Is(err, ErrScanGone):
+		log.Info("step taken over or scan deleted; this worker stops")
 		return nil
 	case errors.Is(err, errStopRequested):
 		next, status = &Step{Kind: StepStop}, StatusRunning
@@ -150,7 +200,7 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 	case StepProbe:
 		return &Step{Kind: StepFinish}, StatusRunning, r.probe(ctx, sc, log)
 	case StepFinish:
-		return nil, StatusFinished, r.finish(sc)
+		return nil, StatusFinished, r.finish(ctx, sc)
 	case StepStop:
 		return nil, StatusStopped, r.stop(ctx, sc, log)
 	}
@@ -163,8 +213,12 @@ func (r *Runner) fail(ctx context.Context, sc *Scan, kind string, cause error, l
 	if errors.As(cause, &u) {
 		reason = u.msg
 	}
+	if err := r.alive(ctx, sc.ID); errors.Is(err, ErrScanGone) {
+		log.Info("scan was deleted during the step; it ends here")
+		return nil
+	}
 	log.WithError(cause).Warn("step failed")
-	if w, err := record.Open(r.recordDir(sc.ID), r.Now); err == nil {
+	if w, err := r.openRecord(ctx, sc); err == nil {
 		_, _ = w.Append("scan.failed", map[string]string{"step": kind, "reason": reason})
 	}
 	if err := r.Store.Fail(ctx, sc.ID, sc.StepSeq, reason); err != nil && !errors.Is(err, ErrStale) {
@@ -196,10 +250,13 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 	if err != nil {
 		return ErrRunAnalysisFirst
 	}
-	if err := os.MkdirAll(r.scanDir(sc.ID), 0o750); err != nil {
+	if err := r.alive(ctx, sc.ID); err != nil {
 		return err
 	}
-	sha, err := source.Snapshot(r.checkoutPath(sc, a), r.archive(sc.ID))
+	if err := os.MkdirAll(r.scanDir(sc), 0o750); err != nil {
+		return err
+	}
+	sha, err := source.Snapshot(r.checkoutPath(sc, a), r.archive(sc))
 	if errors.Is(err, source.ErrCheckoutMissing) {
 		return ErrRunAnalysisFirst
 	}
@@ -219,14 +276,17 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 	for k, v := range r.Header {
 		header[k] = v
 	}
+	if err := r.alive(ctx, sc.ID); err != nil {
+		return err
+	}
 	// A rerun after a crash keeps the record it already started.
-	if _, err := record.Read(r.recordDir(sc.ID)); err != nil {
-		_ = os.RemoveAll(r.recordDir(sc.ID))
-		if _, err := record.Create(r.recordDir(sc.ID), header, r.Now); err != nil {
+	if _, err := record.Read(r.recordDir(sc)); err != nil {
+		_ = os.RemoveAll(r.recordDir(sc))
+		if _, err := record.Create(r.recordDir(sc), header, r.Now); err != nil {
 			return err
 		}
 	}
-	log.WithField("archive_bytes", fileSize(r.archive(sc.ID))).Info("source copied")
+	log.WithField("archive_bytes", fileSize(r.archive(sc))).Info("source copied")
 	return r.Store.SetSource(ctx, sc.ID, sc.StepSeq, commit, sha, r.Endpoint.Settings())
 }
 
@@ -245,10 +305,10 @@ func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) er
 	if sc.SourceSHA256 == nil {
 		return errors.New("scan has no source")
 	}
-	if err := source.Unpack(r.archive(sc.ID), *sc.SourceSHA256, r.ScratchDir); err != nil {
+	if err := source.Unpack(r.archive(sc), *sc.SourceSHA256, r.ScratchDir); err != nil {
 		return err
 	}
-	w, err := record.Open(r.recordDir(sc.ID), r.Now)
+	w, err := r.openRecord(ctx, sc)
 	if err != nil {
 		return err
 	}
@@ -278,6 +338,9 @@ func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) er
 			return beatErr
 		}
 		if _, err := w.Append("model.exchange", map[string]any{"turn": turn, "exchange": ex}); err != nil {
+			return err
+		}
+		if err := r.alive(ctx, sc.ID); err != nil {
 			return err
 		}
 		log.WithFields(logrus.Fields{"turn": turn, "stop_reason": ex.StopReason, "latency_ms": ex.LatencyMs,
@@ -326,11 +389,11 @@ func (r *Runner) probe(ctx context.Context, sc *Scan, log logrus.FieldLogger) er
 
 // appendIfRecorded adds an event to the scan's record when it has one; a scan stopped before
 // its snapshot has none.
-func (r *Runner) appendIfRecorded(sc *Scan, eventType string, data any) error {
-	if _, err := os.Stat(r.recordDir(sc.ID)); errors.Is(err, os.ErrNotExist) {
+func (r *Runner) appendIfRecorded(ctx context.Context, sc *Scan, eventType string, data any) error {
+	if _, err := os.Stat(r.recordDir(sc)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	w, err := record.Open(r.recordDir(sc.ID), r.Now)
+	w, err := r.openRecord(ctx, sc)
 	if err != nil {
 		return err
 	}
@@ -338,8 +401,8 @@ func (r *Runner) appendIfRecorded(sc *Scan, eventType string, data any) error {
 	return err
 }
 
-func (r *Runner) finish(sc *Scan) error {
-	w, err := record.Open(r.recordDir(sc.ID), r.Now)
+func (r *Runner) finish(ctx context.Context, sc *Scan) error {
+	w, err := r.openRecord(ctx, sc)
 	if err != nil {
 		return err
 	}

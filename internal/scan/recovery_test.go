@@ -108,7 +108,7 @@ func (d *dbHarness) run(t *testing.T) {
 
 func (d *dbHarness) events(t *testing.T) []string {
 	t.Helper()
-	rec, err := record.Read(filepath.Join(d.runner.RecordsDir, d.scan.String(), "record"))
+	rec, err := record.Read(filepath.Join(ScanDir(d.runner.RecordsDir, d.get(t).OrganizationID, d.scan), "record"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,8 +239,8 @@ func twoTurns(_ *dbHarness, req model.Request, _ int) ([]model.Block, string) {
 	return model.ListThenFinish(req, 0)
 }
 
-func (d *dbHarness) reaper() *Reaper {
-	return &Reaper{Store: d.db, Publish: d.runner.Publish, Log: d.runner.Log, Now: d.clock.Now}
+func (d *dbHarness) reaper() *HeartbeatReaper {
+	return &HeartbeatReaper{Store: d.db, Publish: d.runner.Publish, Log: d.runner.Log, Now: d.clock.Now}
 }
 
 // crashOnce kills the handling goroutine on the given model turn, the first time only, as a crash would.

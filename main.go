@@ -191,8 +191,10 @@ func runWorker(ctx context.Context) error {
 		Replicas: replicas, Consumers: broker.Consumers, CheckEvery: 10 * time.Minute, Now: time.Now,
 	}
 	go admitter.Run(ctx, 5*time.Second)
-	reaper := &scan.Reaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
-	go reaper.Run(ctx, 30*time.Second)
+	reaper := &scan.Reaper{Store: store, RecordsDir: runner.RecordsDir, Log: log}
+	go reaper.Run(ctx, time.Minute)
+	heartbeats := &scan.HeartbeatReaper{Store: store, Publish: broker.Publish, Log: log, Now: time.Now}
+	go heartbeats.Run(ctx, 30*time.Second)
 	log.WithField("replicas", replicas).Info("worker started")
 	queue.Consume(ctx, base.ConfigSvc.AMQP.URL, log, runner.Handle)
 	return nil
