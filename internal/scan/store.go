@@ -39,8 +39,8 @@ type Store interface {
 	// StopAbandoned gives the stop step, with reason, to each scan waiting at a checkpoint shown
 	// before waitingBefore, calling publish inside the transaction.
 	StopAbandoned(ctx context.Context, waitingBefore time.Time, reason string, publish func(Message) error) ([]uuid.UUID, error)
-	// Admit starts queued scans, oldest first, while fewer than limit run, calling publish inside the
-	// transaction. A non-nil allow says which endpoints may take a scan now.
+	// Admit starts queued scans, oldest first, while fewer than limit run and the scan's endpoint has
+	// capacity, calling publish inside the transaction. A non-nil allow says which endpoints may take a scan now.
 	Admit(ctx context.Context, limit int, allow func(endpoint *uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error)
 	PipelineStore
 }
@@ -268,8 +268,12 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 		if room <= 0 {
 			return nil
 		}
+		capacity, err := loadCapacity(ctx, tx)
+		if err != nil {
+			return err
+		}
 		var queued []Scan
-		err = tx.NewSelect().Model(&queued).Column("id", "endpointId").Where("status = ?", StatusQueued).
+		err = tx.NewSelect().Model(&queued).Column("id", "endpoint", "endpointId").Where("status = ?", StatusQueued).
 			OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
 		if err != nil {
 			return err
@@ -280,6 +284,9 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 				break
 			}
 			if allow != nil && !allow(q.EndpointID) {
+				continue
+			}
+			if !capacity.take(&q) {
 				continue
 			}
 			now := s.Now()
