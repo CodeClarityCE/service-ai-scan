@@ -66,7 +66,7 @@
         }
       ],
       "verifier": {
-        "probe": "P10",
+        "probe": "P15",
         "reason": "The path from the request to the sink has no check.",
         "summary": "Request input reaches the sink unchecked."
       }
@@ -107,7 +107,7 @@
         }
       ],
       "verifier": {
-        "probe": "P11",
+        "probe": "P16",
         "reason": "The path from the request to the sink has no check.",
         "summary": "Request input reaches the sink unchecked."
       }
@@ -148,7 +148,7 @@
         }
       ],
       "verifier": {
-        "probe": "P13",
+        "probe": "P23",
         "reason": "The path from the request to the sink has no check.",
         "summary": "Request input reaches the sink unchecked."
       }
@@ -231,7 +231,7 @@
         }
       ],
       "verifier": {
-        "probe": "P15",
+        "probe": "P30",
         "reason": "No route reads the token, so accepting any bearer string grants nothing beyond the prefix check.",
         "summary": "The fixture checks tokens nowhere else, but no route trusts the token's content."
       }

@@ -170,20 +170,22 @@ func TestATooLongVerdictSummaryIsCutToTwentyFiveWordsAfterTheRetry(t *testing.T)
 	}
 }
 
-func TestIterationSuggestsStopWhenNothingNewAndTheHypothesisOverlapsAFinding(t *testing.T) {
+func TestAHypothesisRunsItsPassesWithoutAskingAgain(t *testing.T) {
 	st := &State{
 		Slices:     []Slice{{Key: "S1", Kept: true}},
-		Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1"}, {Key: "H2", Slice: "S1", Overlap: []Overlap{{With: "H1"}}}},
-		Findings:   []Finding{{Key: "F1", Hypothesis: "H1"}},
-		Iteration:  &Iteration{Hypothesis: "H2", Passes: 1, LastFresh: 0},
+		Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1"}, {Key: "H2", Slice: "S1"}},
+		Queue:      []string{"H2"},
+		Iteration:  &Iteration{Hypothesis: "H1", Passes: 1},
 	}
-	v := buildView(st, CheckpointIteration)
-	if s := v.Items[0].Suggestion; s == nil || s.Action != "stop" || !strings.Contains(s.Rule, "overlaps H1") {
-		t.Fatalf("suggestion %+v", s)
+	e, _ := newEngine(nil, "")
+	out, err := e.afterPass(st)
+	if err != nil || out.Wait != nil || out.Next == nil || *out.Next != (Step{Kind: StepPass, Key: "H1", Pass: 2}) {
+		t.Fatalf("after the first pass: %+v, %v", out, err)
 	}
-	st.Iteration.LastFresh = 1
-	if s := buildView(st, CheckpointIteration).Items[0].Suggestion; s.Action != "continue" {
-		t.Fatalf("a pass that found something new suggests %s", s.Action)
+	st.Iteration.Passes = PassMax
+	out, err = e.afterPass(st)
+	if err != nil || out.Wait == nil || out.Wait.Hypothesis != "H2" {
+		t.Fatalf("after the last pass: %+v, %v", out, err)
 	}
 }
 

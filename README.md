@@ -92,8 +92,9 @@ after each step.
    looks like the same issue as a picked one. An answer with `"exact": true` investigates
    only the accepted and added hypotheses; without it the scan fills the free places.
 3. `pass`: each picked hypothesis is probed 6 to 12 times; findings get `F<n>` ids,
-   and a new one is checked by the verifier (`verify`). An iteration checkpoint follows
-   each pass, with a rule-based suggestion (continue or stop).
+   and a new one is checked by the verifier (`verify`). An iteration checkpoint comes
+   before each hypothesis, not each pass: once it is answered with `continue`, the passes
+   run until the stop rules end them.
 4. `merge` and `citations`: findings at the same place merge, then each citation is
    checked against the source. The findings checkpoint follows.
 

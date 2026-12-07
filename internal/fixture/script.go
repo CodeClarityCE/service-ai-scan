@@ -45,7 +45,12 @@ func Script(req model.Request, _ int) ([]model.Block, string) {
 		if turn == 0 && entryOf(title) != "" {
 			return use("read_file", map[string]any{"path": entryOf(title)})
 		}
-		return report(pipeline.ToolFindings, map[string]any{"findings": findings(title, focus), "observations": []any{}})
+		// Later passes find nothing new, so each finding is reported once.
+		found := []any{}
+		if field(prompt, `Pass (\d+) of`) == "1" {
+			found = findings(title, focus)
+		}
+		return report(pipeline.ToolFindings, map[string]any{"findings": found, "observations": []any{}})
 	case pipeline.ToolVerdict:
 		file := field(prompt, `"file": "([^"]+)"`)
 		if turn == 0 {
@@ -257,7 +262,7 @@ func (t Tools) Call(ctx context.Context, tool string, input json.RawMessage) too
 }
 
 // Driver is the scripted person at the checkpoints: it accepts the suggestions, adds the
-// suggested slice, iterates the first four hypotheses one pass each, then stops iteration.
+// suggested slice, iterates the first four hypotheses, then stops iteration.
 type Driver struct {
 	iterated []string
 }
@@ -289,8 +294,6 @@ func (d *Driver) Decide(v pipeline.View) pipeline.Decision {
 		}
 	case pipeline.CheckpointIteration:
 		switch {
-		case v.Pass > 1:
-			dec.Action, dec.Marks[v.Hypothesis] = "stop", "typed"
 		case len(d.iterated) >= 4:
 			dec.Action, dec.Marks[v.Hypothesis] = "stop-all", "typed"
 		default:

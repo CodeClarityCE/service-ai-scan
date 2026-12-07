@@ -62,7 +62,7 @@ func TestCompanionScanOfTheFixtureApp(t *testing.T) {
 	for _, cp := range cps {
 		kinds = append(kinds, cp.Kind)
 	}
-	want := "recon triage iteration iteration iteration iteration iteration iteration iteration iteration iteration findings"
+	want := "recon triage iteration iteration iteration iteration iteration findings"
 	if strings.Join(kinds, " ") != want {
 		t.Fatalf("checkpoints %v", kinds)
 	}
@@ -99,7 +99,7 @@ func TestCompanionScanOfTheFixtureApp(t *testing.T) {
 		t.Fatalf("a summary still too long after the retry is cut: %q", files.Summary)
 	}
 
-	// Iteration: the pick took the edge slice's best first; the person stopped after one pass each.
+	// Iteration: the pick took the edge slice's best first; the person is asked once per hypothesis.
 	if first := cps[2].View; first.Hypothesis != "H1" || first.Pass != 1 || item(first, "H1").Suggestion.Action != "continue" {
 		t.Fatalf("first iteration checkpoint %+v", first)
 	}
@@ -236,7 +236,7 @@ func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
 		t.Fatalf("%d checkpoint False positive reviews", n)
 	}
 	checkGolden(t, filepath.Join("..", "..", "testdata", "finding-rows.json"), findingRows(t, d))
-	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 12 {
+	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 8 {
 		t.Fatalf("%d answered checkpoints", n)
 	}
 }

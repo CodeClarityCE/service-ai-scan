@@ -218,7 +218,6 @@ type Iteration struct {
 	Hypothesis    string   `json:"hypothesis"`
 	Passes        int      `json:"passes"`
 	NothingNewRun int      `json:"nothingNewRun"`
-	LastFresh     int      `json:"lastFresh"`
 	Accepted      bool     `json:"accepted"`
 	Known         []string `json:"known"`
 }

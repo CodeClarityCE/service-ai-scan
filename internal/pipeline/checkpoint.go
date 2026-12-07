@@ -279,7 +279,7 @@ func buildView(st *State, kind string) View {
 		h := st.hypothesis(it.Hypothesis)
 		v.Hypothesis, v.Pass, v.PassMax = h.Key, it.Passes+1, PassMax
 		cur := hypothesisItem(*h)
-		cur.Suggestion = iterationSuggestion(st, h, it)
+		cur.Suggestion = &Suggestion{Action: "continue", Rule: "next in line"}
 		v.Items = append(v.Items, cur)
 		for _, k := range it.Known {
 			v.Items = append(v.Items, findingItem(st.finding(k)))
@@ -332,38 +332,6 @@ func overlapIn(st *State, key string, keys []string) string {
 		}
 	}
 	return ""
-}
-
-// iterationSuggestion: stop when the last pass found nothing new and the hypothesis overlaps an
-// item already found; otherwise continue.
-func iterationSuggestion(st *State, h *Hypothesis, it *Iteration) *Suggestion {
-	if it.Passes > 0 && it.LastFresh == 0 {
-		for _, o := range h.Overlap {
-			if found(st, o.With) {
-				return &Suggestion{Action: "stop", Rule: "nothing new last pass; overlaps " + o.With + ", already found"}
-			}
-		}
-	}
-	if it.Passes == 0 {
-		return &Suggestion{Action: "continue", Rule: "first pass"}
-	}
-	if it.LastFresh > 0 {
-		return &Suggestion{Action: "continue", Rule: "last pass found something new"}
-	}
-	return &Suggestion{Action: "continue", Rule: fmt.Sprintf("pass %d of at least %d", it.Passes+1, PassMin)}
-}
-
-// found reports whether an id is a finding, or a hypothesis that has findings.
-func found(st *State, id string) bool {
-	if strings.HasPrefix(id, "F") {
-		return st.finding(id) != nil
-	}
-	for _, f := range st.Findings {
-		if f.Hypothesis == id {
-			return true
-		}
-	}
-	return false
 }
 
 // findingSuggestion: accept a confirmed finding with clean citations, reject a refuted one.

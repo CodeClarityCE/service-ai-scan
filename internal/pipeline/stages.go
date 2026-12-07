@@ -380,7 +380,7 @@ func pick(st *State, accepted, rejected map[string]bool, exact bool) ([]string, 
 	return chosen, reasons
 }
 
-// nextIteration starts the next queued hypothesis at its first checkpoint, or moves to merge.
+// nextIteration starts the next queued hypothesis at its checkpoint, or moves to merge.
 func (e *Engine) nextIteration(st *State) (Outcome, error) {
 	if st.StopAll || len(st.Queue) == 0 {
 		st.Queue = nil
@@ -469,7 +469,6 @@ func (e *Engine) pass(ctx context.Context, st *State, step Step) (Outcome, error
 			}
 		}
 	}
-	it.LastFresh = len(fresh)
 	if len(fresh) == 0 {
 		it.NothingNewRun++
 	} else {
@@ -511,7 +510,7 @@ func findingOverlap(st *State, f *Finding, said []string) []Overlap {
 	return out
 }
 
-// afterPass applies the stop rules, or waits at the next iteration checkpoint.
+// afterPass applies the stop rules, or goes on with the next pass; a person is asked once per hypothesis.
 func (e *Engine) afterPass(st *State) (Outcome, error) {
 	it := st.Iteration
 	reason := ""
@@ -529,7 +528,7 @@ func (e *Engine) afterPass(st *State) (Outcome, error) {
 		}
 		return e.nextIteration(st)
 	}
-	return e.wait(st, CheckpointIteration)
+	return next(Step{Kind: StepPass, Key: it.Hypothesis, Pass: it.Passes + 1})
 }
 
 // verify runs a fresh-context verifier probe on a finding.
