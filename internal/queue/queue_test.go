@@ -3,15 +3,25 @@ package queue
 import (
 	"context"
 	"io"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/CodeClarityCE/utility-boilerplates/testdeps"
 	"github.com/google/uuid"
+	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/sirupsen/logrus"
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/scan"
 )
+
+// RabbitMQ 4.3 refuses x-consumer-timeout on a classic queue, so the queue must be quorum.
+func TestArgsDeclareAQuorumQueueWithTheTimeout(t *testing.T) {
+	want := amqp.Table{"x-queue-type": "quorum", "x-consumer-timeout": int64(7_200_000)}
+	if got := Args(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Args() = %v, want %v", got, want)
+	}
+}
 
 func TestPublishConsumeAndCount(t *testing.T) {
 	url := testdeps.RabbitMQ(t)
