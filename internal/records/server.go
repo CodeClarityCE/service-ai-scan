@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -65,11 +64,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "record deleted", http.StatusGone)
 		return
 	}
-	dir := scan.ScanDir(s.RecordsDir, org, id)
-	if _, err := os.Stat(dir); err != nil {
+	// The folder name is built from two parsed UUIDs; the root keeps every read inside it.
+	dir, err := os.OpenRoot(scan.ScanDir(s.RecordsDir, org, id))
+	if err != nil {
 		http.NotFound(w, req)
 		return
 	}
+	defer func() { _ = dir.Close() }()
 	w.Header().Set("Content-Type", "application/zstd")
 	start := time.Now()
 	n, err := writeArchive(w, dir, "ai-scan-"+id.String())
@@ -93,14 +94,14 @@ func (c *counter) Write(p []byte) (int, error) {
 }
 
 // writeArchive streams every regular file under dir into a tar.zst, names prefixed with root.
-func writeArchive(w io.Writer, dir, root string) (int64, error) {
+func writeArchive(w io.Writer, dir *os.Root, root string) (int64, error) {
 	c := &counter{w: w}
 	zw, err := zstd.NewWriter(c)
 	if err != nil {
 		return 0, err
 	}
 	tw := tar.NewWriter(zw)
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(dir.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() {
 			return err
 		}
@@ -108,15 +109,11 @@ func writeArchive(w io.Writer, dir, root string) (int64, error) {
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		hdr := &tar.Header{Name: root + "/" + filepath.ToSlash(rel), Mode: 0o600, Size: info.Size(), ModTime: info.ModTime(), Typeflag: tar.TypeReg}
+		hdr := &tar.Header{Name: root + "/" + rel, Mode: 0o600, Size: info.Size(), ModTime: info.ModTime(), Typeflag: tar.TypeReg}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}
-		f, err := os.Open(path) // #nosec G304 -- a file under the scan's own folder
+		f, err := dir.Open(rel)
 		if err != nil {
 			return err
 		}

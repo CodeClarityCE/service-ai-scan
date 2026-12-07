@@ -70,7 +70,7 @@ func readFile(root string, in input) (string, error) {
 	if err != nil || !st.Mode().IsRegular() {
 		return "", refuse("not a regular file")
 	}
-	data, err := os.ReadFile(real)
+	data, err := os.ReadFile(real) //nolint:gosec // confine resolved real inside root, on a read-only mount
 	if err != nil {
 		return "", refuse("file cannot be read")
 	}

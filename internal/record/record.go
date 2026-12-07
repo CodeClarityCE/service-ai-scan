@@ -54,16 +54,16 @@ func Create(dir string, header map[string]any, now func() time.Time) (*Writer, e
 		return nil, fmt.Errorf("encode header: %w", err)
 	}
 	text = append(text, '\n')
-	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dir), dirMode); err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(dir, 0o750); err != nil {
+	if err := os.Mkdir(dir, dirMode); err != nil {
 		return nil, fmt.Errorf("create record folder: %w", err)
 	}
-	if err := writeNew(filepath.Join(dir, headerFile), text); err != nil {
-		return nil, err
-	}
-	if err := writeNew(filepath.Join(dir, eventsFile), nil); err != nil {
+	err = inRoot(dir, func(root *os.Root) error {
+		return errors.Join(writeNew(root, headerFile, text), writeNew(root, eventsFile, nil))
+	})
+	if err != nil {
 		return nil, err
 	}
 	w := &Writer{dir: dir, prevHash: sum(text), now: now}
@@ -103,14 +103,15 @@ func (w *Writer) Append(eventType string, data any) (Event, error) {
 	if err != nil {
 		return Event{}, err
 	}
-	f, err := os.OpenFile(filepath.Join(w.dir, eventsFile), os.O_APPEND|os.O_WRONLY, 0)
+	err = inRoot(w.dir, func(root *os.Root) error {
+		f, err := root.OpenFile(eventsFile, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(append(line, '\n'))
+		return errors.Join(werr, f.Sync(), f.Close())
+	})
 	if err != nil {
-		return Event{}, err
-	}
-	_, werr := f.Write(append(line, '\n'))
-	serr := f.Sync()
-	cerr := f.Close()
-	if err := errors.Join(werr, serr, cerr); err != nil {
 		return Event{}, fmt.Errorf("append event: %w", err)
 	}
 	w.prevHash = sum(line)
@@ -119,15 +120,32 @@ func (w *Writer) Append(eventType string, data any) (Event, error) {
 }
 
 func (w *Writer) writeHead() error {
-	tmp := filepath.Join(w.dir, headFile+".tmp")
-	if err := os.WriteFile(tmp, []byte(w.prevHash+"\n"), 0o640); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(w.dir, headFile))
+	return inRoot(w.dir, func(root *os.Root) error {
+		tmp := headFile + ".tmp"
+		if err := root.WriteFile(tmp, []byte(w.prevHash+"\n"), fileMode); err != nil {
+			return err
+		}
+		return root.Rename(tmp, headFile)
+	})
 }
 
-func writeNew(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+// Records hold source code and only this worker reads them.
+const (
+	dirMode  = 0o700
+	fileMode = 0o600
+)
+
+// inRoot runs fn with dir opened as a root, so no file name can leave it.
+func inRoot(dir string, fn func(*os.Root) error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(fn(root), root.Close())
+}
+
+func writeNew(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, fileMode)
 	if err != nil {
 		return err
 	}
@@ -144,7 +162,17 @@ type Record struct {
 
 // Read loads a record and checks its chain; the error names the first event that does not match.
 func Read(dir string) (*Record, error) {
-	headerText, err := os.ReadFile(filepath.Join(dir, headerFile))
+	var rec *Record
+	err := inRoot(dir, func(root *os.Root) error {
+		var err error
+		rec, err = read(root)
+		return err
+	})
+	return rec, err
+}
+
+func read(root *os.Root) (*Record, error) {
+	headerText, err := root.ReadFile(headerFile)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +183,7 @@ func Read(dir string) (*Record, error) {
 	if header["format"] != Format {
 		return nil, fmt.Errorf("unknown record format %v", header["format"])
 	}
-	f, err := os.Open(filepath.Join(dir, eventsFile))
+	f, err := root.Open(eventsFile)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +207,7 @@ func Read(dir string) (*Record, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	head, err := os.ReadFile(filepath.Join(dir, headFile))
+	head, err := root.ReadFile(headFile)
 	if err != nil {
 		return nil, fmt.Errorf("hash chain unanchored: %w", err)
 	}
@@ -193,38 +221,43 @@ func Read(dir string) (*Record, error) {
 // repairTail cuts an unterminated last line, then moves the head forward one event if a crash
 // fell between an append and its head write. Any other mismatch is left for Read to report.
 func repairTail(dir string) error {
-	path := filepath.Join(dir, eventsFile)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if n := len(data); n > 0 && data[n-1] != '\n' {
-		data = data[:bytes.LastIndexByte(data, '\n')+1]
-		if err := os.Truncate(path, int64(len(data))); err != nil {
-			return err
-		}
-	}
-	lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
-	if len(data) == 0 {
-		return nil
-	}
-	head, err := os.ReadFile(filepath.Join(dir, headFile))
-	if err != nil {
-		return err
-	}
-	last := sum(lines[len(lines)-1])
-	var before string
-	if len(lines) > 1 {
-		before = sum(lines[len(lines)-2])
-	} else {
-		headerText, err := os.ReadFile(filepath.Join(dir, headerFile))
+	return inRoot(dir, func(root *os.Root) error {
+		data, err := root.ReadFile(eventsFile)
 		if err != nil {
 			return err
 		}
-		before = sum(headerText)
-	}
-	if strings.TrimSpace(string(head)) == before {
-		return os.WriteFile(filepath.Join(dir, headFile), []byte(last+"\n"), 0o640)
-	}
-	return nil
+		if n := len(data); n > 0 && data[n-1] != '\n' {
+			data = data[:bytes.LastIndexByte(data, '\n')+1]
+			f, err := root.OpenFile(eventsFile, os.O_WRONLY, 0)
+			if err != nil {
+				return err
+			}
+			if err := errors.Join(f.Truncate(int64(len(data))), f.Close()); err != nil {
+				return err
+			}
+		}
+		lines := bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n"))
+		if len(data) == 0 {
+			return nil
+		}
+		head, err := root.ReadFile(headFile)
+		if err != nil {
+			return err
+		}
+		last := sum(lines[len(lines)-1])
+		var before string
+		if len(lines) > 1 {
+			before = sum(lines[len(lines)-2])
+		} else {
+			headerText, err := root.ReadFile(headerFile)
+			if err != nil {
+				return err
+			}
+			before = sum(headerText)
+		}
+		if strings.TrimSpace(string(head)) == before {
+			return root.WriteFile(headFile, []byte(last+"\n"), fileMode)
+		}
+		return nil
+	})
 }
