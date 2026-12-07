@@ -22,9 +22,13 @@ const Name = "ai_scan_steps"
 // ConsumerTimeout lets one step run for up to two hours before RabbitMQ gives its message back.
 const ConsumerTimeout = 2 * time.Hour
 
-// Args must match wherever else the queue is declared (the API).
+// Args must match the API's and deployment's rabbitmq-definitions.json exactly.
+// RabbitMQ 4.3 supports a consumer timeout only on quorum queues.
 func Args() amqp.Table {
-	return amqp.Table{"x-consumer-timeout": int64(ConsumerTimeout / time.Millisecond)}
+	return amqp.Table{
+		"x-queue-type":       "quorum",
+		"x-consumer-timeout": int64(ConsumerTimeout / time.Millisecond),
+	}
 }
 
 // Broker owns one connection for publishing and counting, reconnecting when it drops.
