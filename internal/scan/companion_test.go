@@ -301,6 +301,44 @@ func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
 	}
 }
 
+func TestProgressFollowsTriageSliceBySlice(t *testing.T) {
+	h := newFixtureHarness(t)
+	done, found := 0, 0
+	h.runner.PipelineProgress = func(ctx context.Context, sc *Scan) (PipelineProgress, error) {
+		pp, err := PipelineCounts(ctx, sc)
+		next := h.store.scans[h.scan].NextStep
+		if err != nil || next == nil || next.Kind != pipeline.StepTriage {
+			return pp, err
+		}
+		// Saved before the next step runs, so it names the slice that step is on.
+		if pp.Slice == nil || pp.Slice.Key != next.Key || pp.Slice.Title == "" {
+			t.Errorf("slice %+v while %s is next", pp.Slice, next.Key)
+		}
+		if pp.SlicesDone == nil || *pp.SlicesDone != done || *pp.SlicesTotal <= done {
+			t.Errorf("slices done %v, want %d", pp.SlicesDone, done)
+		}
+		if pp.HypothesesFound == nil || *pp.HypothesesFound < found || (done > 0 && *pp.HypothesesFound == 0) {
+			t.Errorf("hypotheses found %v after %d", pp.HypothesesFound, found)
+		} else {
+			found = *pp.HypothesesFound
+		}
+		if pp.HypothesesLeft != nil || pp.HypothesesCap == nil || *pp.HypothesesCap != pipeline.MaxHypotheses {
+			t.Errorf("before picking: left %v, cap %v", pp.HypothesesLeft, pp.HypothesesCap)
+		}
+		done++
+		return pp, nil
+	}
+	h.drain(t)
+	if done < 2 {
+		t.Fatalf("saw %d triage steps, want several", done)
+	}
+	// Once triage is over the scan counts what is left instead.
+	pp, err := PipelineCounts(context.Background(), h.store.scans[h.scan])
+	if err != nil || pp.Slice != nil || pp.SlicesTotal != nil || pp.HypothesesCap != nil || pp.HypothesesLeft == nil || *pp.HypothesesFound < found {
+		t.Fatalf("after triage %+v, %v", pp, err)
+	}
+}
+
 func TestProgressNamesTheIteratedHypothesis(t *testing.T) {
 	h := newFixtureHarness(t)
 	answers, decide := 0, h.decide

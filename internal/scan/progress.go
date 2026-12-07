@@ -12,13 +12,20 @@ type Progress struct {
 	ProbesDone int    `json:"probesDone"`
 	// ElapsedMs is wall time since the scan started, RunningMs time inside steps,
 	// DriverMs time spent waiting for people at checkpoints.
-	ElapsedMs      int64  `json:"elapsedMs"`
-	RunningMs      int64  `json:"runningMs"`
-	DriverMs       int64  `json:"driverMs"`
-	HypothesesLeft *int   `json:"hypothesesLeft,omitempty"`
-	CurrentPass    *int   `json:"currentPass,omitempty"`
-	MaxPasses      *int   `json:"maxPasses,omitempty"`
-	EstimateMs     *int64 `json:"estimateMs,omitempty"`
+	ElapsedMs      int64 `json:"elapsedMs"`
+	RunningMs      int64 `json:"runningMs"`
+	DriverMs       int64 `json:"driverMs"`
+	HypothesesLeft *int  `json:"hypothesesLeft,omitempty"`
+	// HypothesesCap is the most hypotheses triage may pick; set until it has picked.
+	HypothesesCap   *int `json:"hypothesesCap,omitempty"`
+	HypothesesFound *int `json:"hypothesesFound,omitempty"`
+	// SlicesDone, SlicesTotal and Slice, the one being triaged, are set during triage only.
+	SlicesDone  *int           `json:"slicesDone,omitempty"`
+	SlicesTotal *int           `json:"slicesTotal,omitempty"`
+	Slice       *ProgressSlice `json:"slice,omitempty"`
+	CurrentPass *int           `json:"currentPass,omitempty"`
+	MaxPasses   *int           `json:"maxPasses,omitempty"`
+	EstimateMs  *int64         `json:"estimateMs,omitempty"`
 	// Hypothesis is the one the iteration passes are on.
 	Hypothesis *ProgressHypothesis `json:"hypothesis,omitempty"`
 	// CostUSD and CostCapUSD are set on hosted endpoints only.
@@ -27,6 +34,14 @@ type Progress struct {
 	// InputTokens and OutputTokens add up every model turn of the scan.
 	InputTokens  int `json:"inputTokens"`
 	OutputTokens int `json:"outputTokens"`
+	// LastResponseAt is when the model last finished a turn.
+	LastResponseAt *time.Time `json:"lastResponseAt,omitempty"`
+}
+
+// ProgressSlice names a slice on the progress line.
+type ProgressSlice struct {
+	Key   string `json:"key"`
+	Title string `json:"title"`
 }
 
 // ProgressHypothesis names a hypothesis on the progress line.
@@ -37,9 +52,14 @@ type ProgressHypothesis struct {
 
 // PipelineProgress is what only the pipeline knows; nil fields are left out.
 type PipelineProgress struct {
-	HypothesesLeft *int
-	CurrentPass    *int
-	MaxPasses      *int
+	HypothesesLeft  *int
+	HypothesesCap   *int
+	HypothesesFound *int
+	SlicesDone      *int
+	SlicesTotal     *int
+	Slice           *ProgressSlice
+	CurrentPass     *int
+	MaxPasses       *int
 	// ProbesLeft is the most probes the scan may still run.
 	ProbesLeft *int
 	Hypothesis *ProgressHypothesis
@@ -50,13 +70,15 @@ func buildProgress(sc *Scan, driverMs int64, now time.Time, pp PipelineProgress)
 	p := Progress{
 		ProbesDone: len(sc.ProbeMs), RunningMs: sc.RunningMs, DriverMs: driverMs,
 		HypothesesLeft: pp.HypothesesLeft, CurrentPass: pp.CurrentPass, MaxPasses: pp.MaxPasses,
-		Hypothesis: pp.Hypothesis,
+		Hypothesis: pp.Hypothesis, HypothesesCap: pp.HypothesesCap, HypothesesFound: pp.HypothesesFound,
+		SlicesDone: pp.SlicesDone, SlicesTotal: pp.SlicesTotal, Slice: pp.Slice,
 	}
 	if sc.Stage != nil {
 		p.Stage = *sc.Stage
 	}
 	if sc.Progress != nil {
 		p.InputTokens, p.OutputTokens = sc.Progress.InputTokens, sc.Progress.OutputTokens
+		p.LastResponseAt = sc.Progress.LastResponseAt
 	}
 	if sc.StartedOn != nil {
 		end := now

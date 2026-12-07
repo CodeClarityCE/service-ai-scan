@@ -258,7 +258,10 @@ func TestTokensAddUpAndOutliveTheProgressRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	s.Now = func() time.Time { return now }
 	for _, u := range [][2]int{{1000, 20}, {3000, 40}} {
+		now = now.Add(time.Minute)
 		if err := s.AddTokens(ctx, id, u[0], u[1]); err != nil {
 			t.Fatal(err)
 		}
@@ -269,5 +272,8 @@ func TestTokensAddUpAndOutliveTheProgressRewrite(t *testing.T) {
 	sc, _ := s.Get(ctx, id)
 	if sc.Progress == nil || sc.Progress.InputTokens != 4000 || sc.Progress.OutputTokens != 60 {
 		t.Fatalf("progress %+v", sc.Progress)
+	}
+	if sc.Progress.LastResponseAt == nil || !sc.Progress.LastResponseAt.Equal(now) {
+		t.Fatalf("last response %v, want %v", sc.Progress.LastResponseAt, now)
 	}
 }

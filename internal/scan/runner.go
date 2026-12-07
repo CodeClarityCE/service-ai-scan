@@ -223,6 +223,12 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	if run.turns > 0 {
 		probe = &took
 	}
+	// The progress line counts from the state this step left, not the one it started from.
+	if st != nil {
+		if raw, err := json.Marshal(st); err == nil {
+			sc.Pipeline = raw
+		}
+	}
 	r.saveProgress(ctx, sc, probe)
 	if out.Next != nil {
 		return r.Publish(Message{ScanID: sc.ID, Seq: msg.Seq + 1})

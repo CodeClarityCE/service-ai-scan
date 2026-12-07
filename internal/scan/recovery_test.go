@@ -444,8 +444,9 @@ func TestProgressIsKeptOnTheScanRowAfterEachStep(t *testing.T) {
 	if p == nil {
 		t.Fatal("no progress on the scan row")
 	}
+	last := start.Add(4 * time.Second)
 	want := Progress{
-		Stage: "checkpoint:recon", ProbesDone: 3, ElapsedMs: 4000, RunningMs: 4000, DriverMs: 3_600_000,
+		LastResponseAt: &last, Stage: "checkpoint:recon", ProbesDone: 3, ElapsedMs: 4000, RunningMs: 4000, DriverMs: 3_600_000,
 		HypothesesLeft: ints(3), CurrentPass: ints(1), MaxPasses: ints(3), EstimateMs: int64p(3000 * 5),
 	}
 	if got, exp := progressString(*p), progressString(want); got != exp {

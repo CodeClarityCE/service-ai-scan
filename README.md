@@ -165,8 +165,10 @@ the result. The tests replay every fixture record.
 - The heartbeat reaper gives the `stop` step to a scan whose checkpoint has waited 30 days,
   with the reason "No answer for 30 days."; the API tells the starter when the scan ends.
 - After each step the scan row's `progress` holds the progress line: stage, probes done,
-  elapsed, running and driver time, and, once the pipeline reports them, hypotheses
-  left, current pass and the estimate (median probe time times the probes left).
+  elapsed, running and driver time, and, once the pipeline reports them, the slices triaged
+  and the current one, the hypotheses found and left, current pass and the estimate (median
+  probe time times the probes left). Tokens and the time of the last model response are
+  updated after every model turn.
 
 ## Tests
 
