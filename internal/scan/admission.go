@@ -76,7 +76,6 @@ func (a *Admitter) Once(ctx context.Context) {
 	ids, err := a.Store.Admit(ctx, limit, allow, a.Publish)
 	if err != nil {
 		a.Log.WithError(err).Warn("admission failed")
-		return
 	}
 	for _, id := range ids {
 		a.Log.WithField("scan_id", id).Info("scan admitted")

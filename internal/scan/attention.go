@@ -75,7 +75,7 @@ func (s *DBStore) ended(ctx context.Context, tx bun.Tx, id uuid.UUID, status str
 }
 
 func (s *DBStore) StopAbandoned(ctx context.Context, waitingBefore time.Time, reason string, publish func(Message) error) ([]uuid.UUID, error) {
-	var stopped []uuid.UUID
+	var steps []Message
 	err := s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", requeueLock); err != nil {
 			return err
@@ -100,15 +100,12 @@ func (s *DBStore) StopAbandoned(ctx context.Context, waitingBefore time.Time, re
 			if err != nil {
 				return err
 			}
-			if err := publish(Message{ScanID: sc.ID, Seq: sc.StepSeq + 1}); err != nil {
-				return err
-			}
-			stopped = append(stopped, sc.ID)
+			steps = append(steps, Message{ScanID: sc.ID, Seq: sc.StepSeq + 1})
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return stopped, nil
+	return publishSaved(steps, publish)
 }

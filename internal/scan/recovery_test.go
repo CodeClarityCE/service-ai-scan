@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -457,4 +458,23 @@ func int64p(n int64) *int64 { return &n }
 func progressString(p Progress) string {
 	b, _ := json.Marshal(p)
 	return string(b)
+}
+
+func TestAFailedPublishAfterAdmissionIsRepublishedByTheReaper(t *testing.T) {
+	d := newDBHarness(t, twoTurns)
+	down := func(Message) error { return errors.New("broker down") }
+	got, err := d.db.Admit(context.Background(), 1, nil, down)
+	if err == nil || len(got) != 1 {
+		t.Fatalf("admitted %v with error %v, want the scan and the publish error", got, err)
+	}
+	if sc := d.get(t); sc.Status != StatusRunning {
+		t.Fatalf("scan is %s after a failed publish, want running", sc.Status)
+	}
+
+	d.clock.Add(StaleAfter + time.Second)
+	d.reaper().Once(context.Background())
+	d.run(t)
+	if sc := d.get(t); sc.Status != StatusWaitingForUser {
+		t.Fatalf("scan is %s after the reaper, want it at its first checkpoint", sc.Status)
+	}
 }

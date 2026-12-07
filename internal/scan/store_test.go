@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -75,6 +76,31 @@ func queue(t *testing.T, s *DBStore, n int) []uuid.UUID {
 	return ids
 }
 
+// seesStep is a publish that fails unless a worker reading the scan now would run the message's step.
+func seesStep(s *DBStore) func(Message) error {
+	return func(m Message) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		sc, err := s.Get(ctx, m.ScanID)
+		if err != nil {
+			return err
+		}
+		if sc.Status != StatusRunning || sc.StepSeq != m.Seq {
+			return fmt.Errorf("step %d published while the scan is %s at step %d", m.Seq, sc.Status, sc.StepSeq)
+		}
+		return nil
+	}
+}
+
+func TestAdmitPublishesOnlyOnceTheScanIsSavedAsRunning(t *testing.T) {
+	s := testStore(t)
+	queue(t, s, 2)
+	got, err := s.Admit(context.Background(), 2, nil, seesStep(s))
+	if err != nil || len(got) != 2 {
+		t.Fatalf("admitted %v: %v", got, err)
+	}
+}
+
 func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
 	s := testStore(t)
 	ids := queue(t, s, 3)
@@ -93,17 +119,6 @@ func TestAdmitIsFIFOUpToTheLimit(t *testing.T) {
 	sc, _ := s.Get(context.Background(), ids[0])
 	if sc.Status != StatusRunning || sc.StepSeq != 1 || sc.NextStep.Kind != StepSnapshot {
 		t.Fatalf("got %+v", sc)
-	}
-}
-
-func TestAdmitRollsBackWhenPublishFails(t *testing.T) {
-	s := testStore(t)
-	ids := queue(t, s, 1)
-	if _, err := s.Admit(context.Background(), 1, nil, func(Message) error { return errors.New("broker down") }); err == nil {
-		t.Fatal("want the publish error")
-	}
-	if sc, _ := s.Get(context.Background(), ids[0]); sc.Status != StatusQueued {
-		t.Fatalf("scan is %s after a failed publish", sc.Status)
 	}
 }
 

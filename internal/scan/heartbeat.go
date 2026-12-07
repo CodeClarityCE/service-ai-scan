@@ -29,7 +29,6 @@ func (p *HeartbeatReaper) Once(ctx context.Context) {
 	ids, err = p.Store.StopAbandoned(ctx, p.Now().Add(-MaxWaiting), ReasonNoAnswer, p.Publish)
 	if err != nil {
 		p.Log.WithError(err).Warn("abandoned scan reaper failed")
-		return
 	}
 	for _, id := range ids {
 		p.Log.WithField("scan_id", id).Info("scan waited 30 days for an answer; stopping it")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,10 +42,11 @@ type Store interface {
 	// at most once per staleness window.
 	Requeue(ctx context.Context, staleBefore time.Time, publish func(Message) error) ([]uuid.UUID, error)
 	// StopAbandoned gives the stop step, with reason, to each scan waiting at a checkpoint shown
-	// before waitingBefore, calling publish inside the transaction.
+	// before waitingBefore, calling publish once that is saved. Scans whose publish failed are returned too.
 	StopAbandoned(ctx context.Context, waitingBefore time.Time, reason string, publish func(Message) error) ([]uuid.UUID, error)
 	// Admit starts queued scans, oldest first, while fewer than limit run and the scan's endpoint has
-	// capacity, calling publish inside the transaction. A non-nil allow says which endpoints may take a scan now.
+	// capacity, calling publish once they are saved as running. Scans whose publish failed are returned too.
+	// A non-nil allow says which endpoints may take a scan now.
 	Admit(ctx context.Context, limit int, allow func(endpoint *uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error)
 	PipelineStore
 }
@@ -274,7 +276,7 @@ func (s *DBStore) RequestStop(ctx context.Context, id uuid.UUID, reason string) 
 }
 
 func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uuid.UUID) bool, publish func(Message) error) ([]uuid.UUID, error) {
-	var admitted []uuid.UUID
+	var steps []Message
 	err := s.DB.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", admitLock); err != nil {
 			return err
@@ -298,7 +300,7 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			return err
 		}
 		for _, q := range queued {
-			if len(admitted) >= room {
+			if len(steps) >= room {
 				break
 			}
 			if allow != nil && !allow(q.EndpointID) {
@@ -321,18 +323,28 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			if err != nil {
 				return err
 			}
-			// A message for a scan whose admission then rolls back is dropped as stale.
-			if err := publish(Message{ScanID: q.ID, Seq: seq}); err != nil {
-				return err
-			}
-			admitted = append(admitted, q.ID)
+			steps = append(steps, Message{ScanID: q.ID, Seq: seq})
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return admitted, nil
+	return publishSaved(steps, publish)
+}
+
+// publishSaved publishes steps whose transaction has committed, so a worker never reads the row from before it.
+// It returns every scan, also when a publish fails: the heartbeat reaper republishes that step.
+func publishSaved(steps []Message, publish func(Message) error) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	var errs []error
+	for _, m := range steps {
+		ids = append(ids, m.ScanID)
+		if err := publish(m); err != nil {
+			errs = append(errs, fmt.Errorf("scan %s: %w", m.ScanID, err))
+		}
+	}
+	return ids, errors.Join(errs...)
 }
 
 // start runs an admitted scan: a new one from its snapshot, an answered one from the step it has next.

@@ -123,3 +123,15 @@ func TestAScanWaitingThirtyDaysIsStoppedWithTheReason(t *testing.T) {
 		t.Fatalf("audit %q", got)
 	}
 }
+
+func TestStopAbandonedPublishesOnlyOnceTheStopIsSaved(t *testing.T) {
+	d := newDBHarness(t, twoTurns)
+	d.startedBy(t, starter)
+	d.admit(t)
+	d.run(t)
+
+	got, err := d.db.StopAbandoned(context.Background(), d.clock.Now().Add(time.Minute), ReasonNoAnswer, seesStep(d.db))
+	if err != nil || len(got) != 1 {
+		t.Fatalf("stopped %v: %v", got, err)
+	}
+}
