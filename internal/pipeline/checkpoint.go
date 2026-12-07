@@ -74,6 +74,9 @@ type Decision struct {
 	// triage
 	Accept []string `json:"accept,omitempty"`
 	Reject []string `json:"reject,omitempty"`
+	// Exact investigates only the accepted and added hypotheses; without it the scan fills the
+	// free places by its own rules.
+	Exact bool `json:"exact,omitempty"`
 	// iteration
 	Action   string    `json:"action,omitempty"`
 	Redirect *Redirect `json:"redirect,omitempty"`
@@ -182,7 +185,7 @@ func Confidence(l *float64) string {
 		return ""
 	case *l >= HighLikelihood:
 		return "high"
-	case *l >= LikelihoodThreshold:
+	case *l >= MediumLikelihood:
 		return "medium"
 	}
 	return "low"
@@ -265,10 +268,10 @@ func buildView(st *State, kind string) View {
 			v.Items = append(v.Items, it)
 		}
 	case CheckpointTriage:
-		chosen, _ := pick(st, nil, nil)
+		suggestions := triageSuggestions(st)
 		for _, h := range st.Hypotheses {
 			it := hypothesisItem(h)
-			it.Suggestion = triageSuggestion(h, chosen)
+			it.Suggestion = suggestions[h.Key]
 			v.Items = append(v.Items, it)
 		}
 	case CheckpointIteration:
@@ -294,19 +297,41 @@ func buildView(st *State, kind string) View {
 	return v
 }
 
-// triageSuggestion: reject a rule duplicate; reject a model overlap only when the other is picked.
-func triageSuggestion(h Hypothesis, chosen []string) *Suggestion {
-	for _, o := range h.Overlap {
-		if o.Rule {
-			return &Suggestion{Action: "reject", Rule: "same slice and focus as " + o.With}
+// triageSuggestions suggests which hypotheses to investigate, and to reject one that looks like the
+// same issue as an investigated one. No hypothesis is rejected for one that is itself rejected.
+func triageSuggestions(st *State) map[string]*Suggestion {
+	same := map[string]bool{}
+	chosen, reasons := pick(st, nil, same, false)
+	// Dropping a repeat frees its place, so the pick runs again until no two overlap.
+	for again := true; again; {
+		again = false
+		for i, key := range chosen {
+			if overlapIn(st, key, chosen[:i]) != "" {
+				same[key], again = true, true
+				chosen, reasons = pick(st, nil, same, false)
+				break
+			}
 		}
 	}
-	for _, o := range h.Overlap {
-		if contains(chosen, o.With) {
-			return &Suggestion{Action: "reject", Rule: "overlaps " + o.With + ", which is iterated"}
+	out := map[string]*Suggestion{}
+	for _, h := range st.Hypotheses {
+		if contains(chosen, h.Key) {
+			out[h.Key] = &Suggestion{Action: "accept", Rule: reasons[h.Key]}
+		} else if with := overlapIn(st, h.Key, chosen); with != "" {
+			out[h.Key] = &Suggestion{Action: "reject", Rule: "looks like the same issue as " + with}
 		}
 	}
-	return nil
+	return out
+}
+
+// overlapIn is the first of keys that the hypothesis overlaps, whichever of the two named the other.
+func overlapIn(st *State, key string, keys []string) string {
+	for _, k := range keys {
+		if overlaps(st.hypothesis(key).Overlap, k) || overlaps(st.hypothesis(k).Overlap, key) {
+			return k
+		}
+	}
+	return ""
 }
 
 // iterationSuggestion: stop when the last pass found nothing new and the hypothesis overlaps an
@@ -460,6 +485,9 @@ func checkDecision(v View, d Decision, needMarks bool) []string {
 		unknown("hypothesis", d.Accept)
 		unknown("hypothesis", d.Reject)
 		both(d.Accept, d.Reject, "hypothesis")
+		if d.Exact && len(d.Accept) == 0 && len(d.addedHypotheses()) == 0 {
+			errs = append(errs, "an exact answer needs a hypothesis to investigate")
+		}
 		for _, a := range d.addedHypotheses() {
 			if !active[a.SliceID] {
 				errs = append(errs, "unknown slice "+a.SliceID)
@@ -634,7 +662,7 @@ func (e *Engine) applyTriage(st *State, d Decision) (Outcome, error) {
 		}
 		return m
 	}
-	chosen, reasons := pick(st, set(d.Accept), set(d.Reject))
+	chosen, reasons := pick(st, set(d.Accept), set(d.Reject), d.Exact)
 	for i := range st.Hypotheses {
 		h := &st.Hypotheses[i]
 		h.Pick = reasons[h.Key]

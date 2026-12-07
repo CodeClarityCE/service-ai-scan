@@ -87,8 +87,10 @@ after each step.
    file; it keeps at most 30 non-edge slices, adds an edge slice for a listener still
    uncovered, and lists coverage gaps. Then the recon checkpoint.
 2. `triage`: one probe per kept slice (25 turns) proposes hypotheses from the attack
-   focus catalog, with rule (`=`) and model (`~`) overlaps. The pick (10 at most, best
-   per edge slice first) becomes the triage checkpoint's suggestions.
+   focus catalog, with the model's overlaps (`~`). The triage checkpoint suggests accepting
+   the pick (10 at most, best per edge slice first, no two overlapping) and rejecting what
+   looks like the same issue as a picked one. An answer with `"exact": true` investigates
+   only the accepted and added hypotheses; without it the scan fills the free places.
 3. `pass`: each picked hypothesis is probed 6 to 12 times; findings get `F<n>` ids,
    and a new one is checked by the verifier (`verify`). An iteration checkpoint follows
    each pass, with a rule-based suggestion (continue or stop).

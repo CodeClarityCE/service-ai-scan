@@ -286,14 +286,10 @@ func hypothesisFallback(p ProposedHypothesis, s *Slice) string {
 	return cutSummary(p.AttackFocus + " in " + s.Title)
 }
 
-// hypothesisOverlap is "=" for an earlier hypothesis on the same slice and focus, "~" for the model's.
+// hypothesisOverlap is "~" for each earlier hypothesis the model called the same issue. Sharing a slice
+// and focus is no sign of that: a slice often has several different flaws of one kind.
 func hypothesisOverlap(st *State, h Hypothesis, said []string) []Overlap {
 	var out []Overlap
-	for _, o := range st.Hypotheses {
-		if o.Key != h.Key && o.Slice == h.Slice && o.Focus == h.Focus {
-			out = append(out, Overlap{With: o.Key, Rule: true})
-		}
-	}
 	for _, id := range said {
 		if st.hypothesis(id) != nil && id != h.Key && !overlaps(out, id) {
 			out = append(out, Overlap{With: id})
@@ -312,8 +308,9 @@ func overlaps(list []Overlap, id string) bool {
 }
 
 // pick chooses up to MaxHypotheses: forced ones, the best on each edge slice, then on each other
-// slice, then the rest by likelihood. It returns the chosen keys and each hypothesis's reason.
-func pick(st *State, accepted, rejected map[string]bool) ([]string, map[string]string) {
+// slice, then the rest by likelihood; with exact only the forced ones. It returns the chosen keys and
+// each hypothesis's reason.
+func pick(st *State, accepted, rejected map[string]bool, exact bool) ([]string, map[string]string) {
 	reasons := map[string]string{}
 	like := func(h *Hypothesis) float64 {
 		if h.Likelihood == nil {
@@ -340,6 +337,8 @@ func pick(st *State, accepted, rejected map[string]bool) ([]string, map[string]s
 			take(h, "added at the triage checkpoint")
 		case accepted[h.Key]:
 			take(h, "accepted at the triage checkpoint")
+		case exact:
+			reasons[h.Key] = "not chosen at the triage checkpoint"
 		case like(h) <= LikelihoodThreshold:
 			reasons[h.Key] = fmt.Sprintf("weak: likelihood %g not above %g", like(h), LikelihoodThreshold)
 		default:

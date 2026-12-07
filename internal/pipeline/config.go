@@ -16,6 +16,7 @@ const (
 	SamePlaceLines      = 10
 	MalformedRetries    = 1
 	HighLikelihood      = 0.7
+	MediumLikelihood    = 0.4
 	OpenFocus           = "open"
 )
 
