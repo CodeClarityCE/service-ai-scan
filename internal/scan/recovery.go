@@ -49,6 +49,8 @@ type stepRun struct {
 	// cost is the hosted scan's price table and cap (nil otherwise); spent is its running cost.
 	cost  *scanCost
 	spent float64
+	// events counts the record's events once the step opened it.
+	events func() int
 }
 
 type stepKey struct{}
@@ -88,9 +90,8 @@ func (r *Runner) shouldStop(ctx context.Context, run *stepRun, b Beat) (bool, er
 	return b.StopRequested, nil
 }
 
-// turnDone is called by every stage right after each model turn, before the exchange is written.
-// It returns errSuperseded (write nothing, return it) or errStopRequested (write the exchange,
-// end the probe, return it).
+// turnDone runs after each model turn, before the exchange is written. errSuperseded means write
+// nothing; errStopRequested means write the exchange and end the probe.
 func (r *Runner) turnDone(ctx context.Context, u model.Usage) error {
 	run := stepOf(ctx)
 	if run == nil {
@@ -105,6 +106,9 @@ func (r *Runner) turnDone(ctx context.Context, u model.Usage) error {
 		// A missed heartbeat is not worth failing the scan over.
 		r.Log.WithError(err).WithField("scan_id", run.scan).Warn("heartbeat failed")
 		return nil
+	}
+	if err := r.Store.AddTokens(ctx, run.scan, u.InputTokens, u.OutputTokens); err != nil {
+		r.Log.WithError(err).WithField("scan_id", run.scan).Warn("could not add the turn's tokens")
 	}
 	stop, err := r.shouldStop(ctx, run, b)
 	if err != nil {

@@ -23,7 +23,7 @@ func findingVerdict(f *pipeline.Finding) string {
 	return VerdictRefuted
 }
 
-// findingDetail is ai_scan_finding.detail as the API reads it (#513's contract).
+// findingDetail is ai_scan_finding.detail as the API reads it.
 type findingDetail struct {
 	Explanation  *string          `json:"explanation"`
 	SourceToSink []detailStep     `json:"source_to_sink"`
@@ -108,7 +108,7 @@ func newFindingDetail(f *pipeline.Finding) findingDetail {
 	return d
 }
 
-// Review states a findings checkpoint answer sets (#506 decision 9).
+// Review states a findings checkpoint answer sets.
 var checkpointReviews = map[string]struct {
 	state string
 	note  *string

@@ -29,7 +29,6 @@ services:
       - ../../.cloud/env/.env.dev
       - ../../.cloud/env/.env.dev.secrets-key
     environment:
-      - AI_SCAN_ENDPOINT=fake
       - AI_SCAN_REPLICAS=1
 
   ai-scan-tools-1:

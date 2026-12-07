@@ -91,7 +91,11 @@ func TestReconKeepsThirtyHandlerSlicesAndAddsTheMissingEdgeSlice(t *testing.T) {
 	if edge.Kind != "edge" || edge.Title != "Edge: src/a.ts" || edge.Source != "harness" || !edge.Active() {
 		t.Fatalf("edge slice %+v", edge)
 	}
-	if out.Wait == nil || out.Wait.Kind != CheckpointRecon || len(out.Wait.Items) != 33 {
+	// The two slices past the ceiling are listed as coverage gaps, with nothing suggested.
+	if len(st.Coverage) != 2 || st.Coverage[0].File != "src/r31.ts" || st.Coverage[1].File != "src/r32.ts" || st.Coverage[0].Source != "ceiling" {
+		t.Fatalf("coverage %+v", st.Coverage)
+	}
+	if out.Wait == nil || out.Wait.Kind != CheckpointRecon || len(out.Wait.Items) != 35 || out.Wait.Items[34].Suggestion != nil {
 		t.Fatalf("outcome %+v", out)
 	}
 }
@@ -188,8 +192,114 @@ func TestADecisionNamingUnknownItemsIsRefused(t *testing.T) {
 	add, _ := json.Marshal([]NewHypothesis{{SliceID: "S9", AttackFocus: "telepathy", Reason: ""}})
 	errs := CheckDecision(v, Decision{Kind: CheckpointTriage, Accept: []string{"H1", "H7"}, Reject: []string{"H1"}, Add: add, Marks: map[string]string{"H1": "guessed"}})
 	want := []string{"unknown hypothesis H7", "hypothesis H1 is both accepted and rejected", "unknown slice S9",
-		"attack focus telepathy is not in the catalog", "an added hypothesis needs a reason", "mark of H1 must be suggested or typed"}
+		"attack focus telepathy is not in the catalog", "an added hypothesis needs a reason", "mark of H1 must be suggested or typed",
+		"missing mark for H7", "missing mark for add:0"}
 	if strings.Join(errs, "; ") != strings.Join(want, "; ") {
 		t.Fatalf("errors %v", errs)
+	}
+}
+
+func TestADecisionNeedsAMarkForEachDecidedItem(t *testing.T) {
+	v := View{Kind: CheckpointTriage, Catalog: Catalog, Slices: []SliceRef{{ID: "S1"}},
+		Items: []Item{{ID: "H1", Type: "hypothesis"}, {ID: "H2", Type: "hypothesis"}, {ID: "H3", Type: "hypothesis"}}}
+	add, _ := json.Marshal([]NewHypothesis{{SliceID: "S1", AttackFocus: Catalog[0], Reason: "why"}})
+	d := Decision{Kind: CheckpointTriage, Accept: []string{"H1"}, Reject: []string{"H2"}, Add: add,
+		Guidance: []GuidanceInput{guidanceOn("hypothesis", "H3", "look here")}}
+	if errs := CheckDecision(v, d); strings.Join(errs, "; ") != "marks are required" {
+		t.Fatalf("errors %v", errs)
+	}
+	d.Marks = map[string]string{"H1": "suggested", "H3": "typed"}
+	want := "missing mark for H2; missing mark for add:0; missing mark for guidance:0"
+	if errs := CheckDecision(v, d); strings.Join(errs, "; ") != want {
+		t.Fatalf("errors %v", errs)
+	}
+	d.Marks["H2"], d.Marks["add:0"], d.Marks["guidance:0"] = "typed", "typed", "typed"
+	if errs := CheckDecision(v, d); len(errs) > 0 {
+		t.Fatalf("a fully marked decision was refused: %v", errs)
+	}
+}
+
+func TestAnIterationDecisionMarksItsHypothesisAndRedirect(t *testing.T) {
+	v := View{Kind: CheckpointIteration, Catalog: Catalog, Hypothesis: "H4", Slices: []SliceRef{{ID: "S1"}},
+		Items: []Item{{ID: "H4", Type: "hypothesis"}}}
+	d := Decision{Kind: CheckpointIteration, Action: "redirect", Redirect: &Redirect{AttackFocus: Catalog[0], Reason: "why"},
+		Marks: map[string]string{"X": "typed"}}
+	if errs := CheckDecision(v, d); strings.Join(errs, "; ") != "missing mark for H4; missing mark for redirect" {
+		t.Fatalf("errors %v", errs)
+	}
+}
+
+func TestTheServicesOwnAnswerNeedsNoMarks(t *testing.T) {
+	v := View{Kind: CheckpointIteration, Hypothesis: "H4", Items: []Item{{ID: "H4", Type: "hypothesis"}}}
+	if errs := checkDecision(v, PassDecision(v), false); len(errs) > 0 {
+		t.Fatalf("the pass decision was refused: %v", errs)
+	}
+}
+
+func guidanceOn(kind, id, text string) GuidanceInput {
+	var g GuidanceInput
+	g.Target.Kind, g.Target.ID, g.Text = kind, id, text
+	return g
+}
+
+// finished keeps the data of every probe.finished event.
+type finished struct{ data []map[string]any }
+
+func (f *finished) Append(t string, d any) error {
+	if t == "probe.finished" {
+		f.data = append(f.data, d.(map[string]any))
+	}
+	return nil
+}
+
+func TestEdgeTriageNeedsALikelihoodForEveryFocusThenFallsBack(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolHypotheses, map[string]any{"hypotheses": []any{map[string]any{
+			"attackFocus": "xss", "reason": "r", "likelihood": 0.4, "severity": "high", "summary": "short", "overlapsWith": []any{},
+		}}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "")
+	rec := &finished{}
+	e.Record = rec
+	st := &State{Slices: []Slice{{Key: "S1", Kind: "edge", Kept: true, Title: "Edge", EntryPoints: []string{"src/a.ts"}}}}
+	if _, err := e.Run(context.Background(), st, Step{Kind: StepTriage, Key: "S1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 2 || !strings.Contains(lastText(ep.requests[1]), "no likelihood for attack focus injection") {
+		t.Fatalf("want one retry naming the missing foci, got %d requests", len(ep.requests))
+	}
+	d := rec.data[len(rec.data)-1]
+	if d["fallback"] != "focus-fallback" || len(st.Hypotheses) != 1 {
+		t.Fatalf("fallback %v, %d hypotheses", d["fallback"], len(st.Hypotheses))
+	}
+}
+
+func TestAHandlerTriageMayLeaveOutFoci(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolHypotheses, map[string]any{"hypotheses": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "")
+	st := &State{Slices: []Slice{{Key: "S1", Kind: "handler", Kept: true, Title: "Route", EntryPoints: []string{"src/a.ts"}}}}
+	if _, err := e.Run(context.Background(), st, Step{Kind: StepTriage, Key: "S1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(ep.requests) != 1 {
+		t.Fatalf("a handler slice was retried: %d requests", len(ep.requests))
+	}
+}
+
+func TestTheRecordNamesTheSummaryFallbackOnlyForSummaryRules(t *testing.T) {
+	ep := &endpoint{reply: func(model.Request, int) model.Exchange {
+		return call(ToolSlices, map[string]any{"slices": handlers(1), "inventory": []any{}, "observations": []any{}})
+	}}
+	e, _ := newEngine(ep, "src/a.ts:3 codeclarity-edge-listener-http")
+	rec := &finished{}
+	e.Record = rec
+	st := &State{}
+	if _, err := e.Run(context.Background(), st, Start(st, "companion"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if d := rec.data[0]; d["fallback"] != "edge-fallback" {
+		t.Fatalf("recon fallback recorded as %v", d["fallback"])
 	}
 }

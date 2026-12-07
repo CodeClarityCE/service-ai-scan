@@ -86,6 +86,9 @@ func Open(dir string, now func() time.Time) (*Writer, error) {
 	return &Writer{dir: dir, seq: len(rec.Events), prevHash: rec.headHash, now: now}, nil
 }
 
+// Events is how many events the record holds.
+func (w *Writer) Events() int { return w.seq }
+
 // Dir is the record's folder.
 func (w *Writer) Dir() string { return w.dir }
 

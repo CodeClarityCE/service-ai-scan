@@ -92,3 +92,105 @@ func TestReplayFailsWhenAResponseNoLongerLeadsToTheSameEvents(t *testing.T) {
 		t.Fatal("a replay that does not match its record must fail")
 	}
 }
+
+// withAbandonedAttempt copies a record with a cut-off attempt inserted before event at: a copy of
+// the next n events, then the runner's step.abandoned naming where the attempt began.
+func withAbandonedAttempt(t *testing.T, src string, at, n int, fromEvent bool) string {
+	t.Helper()
+	rec, err := record.Read(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "record")
+	w, err := record.Create(dir, rec.Header, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(e record.Event) {
+		var data any
+		_ = json.Unmarshal(e.Data, &data)
+		if _, err := w.Append(e.Type, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, e := range rec.Events {
+		if i == at {
+			for _, c := range rec.Events[at : at+n] {
+				add(c)
+			}
+			data := map[string]any{"seq": 3, "step": "triage", "attempt": 1}
+			if fromEvent {
+				data["fromEvent"] = at
+			}
+			if _, err := w.Append("step.abandoned", data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add(e)
+	}
+	return dir
+}
+
+func firstOf(t *testing.T, dir, eventType string) int {
+	t.Helper()
+	rec, err := record.Read(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range rec.Events {
+		if e.Type == eventType {
+			return i
+		}
+	}
+	t.Fatalf("no %s event", eventType)
+	return 0
+}
+
+func TestReplaySkipsTheEventsOfAnAbandonedAttempt(t *testing.T) {
+	src := filepath.Join(records, "companion")
+	at := firstOf(t, src, "probe.started")
+	dir := withAbandonedAttempt(t, src, at, 4, true)
+	want, err := Run(context.Background(), src, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Run(context.Background(), dir, false)
+	if err != nil {
+		t.Fatalf("replay of a record with an abandoned attempt: %v", err)
+	}
+	if got.Exchanges != want.Exchanges || got.ToolCalls != want.ToolCalls {
+		t.Fatalf("fed %+v, want %+v", got, want)
+	}
+}
+
+func TestReplayRefusesAnAbandonedAttemptWithNoStart(t *testing.T) {
+	src := filepath.Join(records, "companion")
+	dir := withAbandonedAttempt(t, src, firstOf(t, src, "probe.started"), 1, false)
+	if _, err := Run(context.Background(), dir, false); err == nil || !strings.Contains(err.Error(), "abandoned") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestReplayReproducesAScanStoppedAtACheckpoint(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "record")
+	// Stopped at the first iteration checkpoint, so the wrap-up ends a hypothesis and merges.
+	if err := fixture.Write(context.Background(), "../../testdata/fixture-app", dir, 3); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(context.Background(), dir, false)
+	if err != nil {
+		t.Fatalf("replay of a stopped scan: %v", err)
+	}
+	if rep.Checkpoints != 2 || rep.Exchanges == 0 {
+		t.Fatalf("report %+v", rep)
+	}
+}
+
+func TestReplayRefusesAProbeCutShortByAStop(t *testing.T) {
+	dir := rewrite(t, filepath.Join(records, "companion"), "probe.finished", func(d map[string]any) {
+		d["outcome"] = "stopped"
+	})
+	if _, err := Run(context.Background(), dir, false); err == nil || !strings.Contains(err.Error(), "cut short") {
+		t.Fatalf("got %v", err)
+	}
+}

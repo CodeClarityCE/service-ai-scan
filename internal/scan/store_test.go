@@ -45,6 +45,8 @@ var schema = []string{
 	// In-app notifications (see api CreateCodeclarityBetaBaseline).
 	`CREATE TABLE "notification" ("id" uuid DEFAULT uuid_generate_v4() NOT NULL PRIMARY KEY, "title" character varying(100) NOT NULL, "description" text NOT NULL, "content" jsonb NOT NULL, "type" character varying NOT NULL, "content_type" character varying NOT NULL)`,
 	`CREATE TABLE "notification_users_user" ("notificationId" uuid NOT NULL REFERENCES notification(id) ON DELETE CASCADE, "userId" uuid NOT NULL, PRIMARY KEY ("notificationId", "userId"))`,
+	// Hosted endpoint consent (see api AddAiScanEndpointConsent).
+	`CREATE TABLE "ai_scan_endpoint_consent" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "given_on" TIMESTAMP WITH TIME ZONE NOT NULL, "provider" character varying(20) NOT NULL, "model" character varying(200) NOT NULL, "base_url" character varying(500) NOT NULL, "text_version" integer NOT NULL, "text_hash" character varying(64) NOT NULL, "withdrawn_on" TIMESTAMP WITH TIME ZONE, "endpointId" uuid NOT NULL, "givenById" uuid, "withdrawnById" uuid, PRIMARY KEY ("id"))`,
 }
 
 func testStore(t *testing.T) *DBStore {
@@ -230,5 +232,27 @@ func TestFailuresAndServiceStopsAreAudited(t *testing.T) {
 	}
 	if got := auditLog(t, s, ids[2]); len(got) != 0 {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestTokensAddUpAndOutliveTheProgressRewrite(t *testing.T) {
+	s := testStore(t)
+	id := uuid.New()
+	if _, err := s.DB.Exec(`INSERT INTO ai_scan (id, mode, status, created_on, started_on, "organizationId", "projectId")
+		VALUES (?, 'companion', 'running', now(), now(), ?, ?)`, id, uuid.New(), uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, u := range [][2]int{{1000, 20}, {3000, 40}} {
+		if err := s.AddTokens(ctx, id, u[0], u[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveProgress(ctx, id, nil, PipelineProgress{}); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ := s.Get(ctx, id)
+	if sc.Progress == nil || sc.Progress.InputTokens != 4000 || sc.Progress.OutputTokens != 60 {
+		t.Fatalf("progress %+v", sc.Progress)
 	}
 }

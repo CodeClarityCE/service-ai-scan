@@ -29,13 +29,10 @@ type Ollama struct {
 	calls int
 }
 
-// Sampling settings are fixed in code (the harness's tuned Qwen values).
+// Request settings fixed in code. Sampling and seed come from the operator's Modelfile, never the request.
 const (
-	ollamaTemperature = 1.0
-	ollamaTopP        = 0.95
-	ollamaSeed        = 4242
-	ollamaMaxTokens   = 32768
-	ollamaReasoning   = "high"
+	ollamaMaxTokens = 32768
+	ollamaReasoning = "high"
 )
 
 func (o *Ollama) base() string { return strings.TrimRight(o.BaseURL, "/") }
@@ -55,8 +52,7 @@ func (o *Ollama) Settings() map[string]any {
 	}
 	for k, v := range map[string]any{
 		"kind": "ollama", "baseUrl": o.BaseURL, "model": o.Model, "contextLength": o.ContextLength,
-		"temperature": ollamaTemperature, "topP": ollamaTopP, "seed": ollamaSeed,
-		"maxTokens": ollamaMaxTokens, "reasoningEffort": ollamaReasoning,
+		"sampling": "modelfile", "maxTokens": ollamaMaxTokens, "reasoningEffort": ollamaReasoning,
 	} {
 		s[k] = v
 	}
@@ -230,7 +226,6 @@ func (o *Ollama) body(r Request) map[string]any {
 	}
 	return map[string]any{
 		"model": o.Model, "messages": msgs, "tools": tools,
-		"temperature": ollamaTemperature, "top_p": ollamaTopP, "seed": ollamaSeed,
 		"max_tokens": ollamaMaxTokens, "reasoning_effort": ollamaReasoning, "stream": false,
 	}
 }

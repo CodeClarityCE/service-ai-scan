@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +118,7 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		log.WithError(err).Warn("could not read the scan for a step message")
 		return nil
 	}
+	log = log.WithFields(logrus.Fields{"organization_id": sc.OrganizationID, "project_id": sc.ProjectID})
 	if sc.Status != StatusRunning || sc.StepSeq != msg.Seq || sc.NextStep == nil {
 		log.WithFields(logrus.Fields{"status": sc.Status, "step_seq": sc.StepSeq}).Debug("dropped a stale step message")
 		return nil
@@ -134,7 +137,12 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 	if attempt > 1 {
 		// The events since the last step's end belong to a cut-off attempt; the step reruns from its start.
 		log.WithField("attempt", attempt).Info("step resumed after a lost worker")
-		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}); err != nil {
+		abandoned := map[string]any{"seq": msg.Seq, "step": kind, "attempt": attempt - 1}
+		// Where the cut-off attempt began, so replay can skip its events.
+		if st, err := loadState(sc); err == nil && st != nil && st.RecordEvents != nil {
+			abandoned["fromEvent"] = *st.RecordEvents
+		}
+		if err := r.appendIfRecorded(ctx, sc, "step.abandoned", abandoned); err != nil {
 			return r.fail(ctx, sc, kind, err, log)
 		}
 	}
@@ -172,6 +180,14 @@ func (r *Runner) Handle(ctx context.Context, msg Message) error {
 		if stop, _ := r.shouldStop(ctx, run, b); stop {
 			out = pipeline.Outcome{Next: &Step{Kind: StepStop}}
 		}
+	}
+	if st != nil {
+		// The snapshot step creates the record with no events.
+		n := 0
+		if run.events != nil {
+			n = run.events()
+		}
+		st.RecordEvents = &n
 	}
 	status := StatusRunning
 	switch {
@@ -250,6 +266,9 @@ func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (
 	if err != nil {
 		return nil, err
 	}
+	if run := stepOf(ctx); run != nil {
+		run.events = w.w.Events
+	}
 	return &pipeline.Engine{
 		Endpoint: endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
 		BeforeProbe: func() error { return r.beforeProbe(ctx) },
@@ -282,6 +301,9 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 			if err != nil {
 				return pipeline.Outcome{}, nil, err
 			}
+			if err := r.skipUsedProbeIDs(ctx, sc, st); err != nil {
+				return pipeline.Outcome{}, nil, err
+			}
 			if err := e.WrapUp(ctx, st); err != nil {
 				return pipeline.Outcome{}, nil, err
 			}
@@ -306,8 +328,52 @@ func (r *Runner) run(ctx context.Context, sc *Scan, kind string, log logrus.Fiel
 	if err != nil {
 		return pipeline.Outcome{}, nil, err
 	}
+	if err := r.skipUsedProbeIDs(ctx, sc, st); err != nil {
+		return pipeline.Outcome{}, nil, err
+	}
 	out, err := e.Run(ctx, st, *sc.NextStep, answer)
 	return out, st, err
+}
+
+// skipUsedProbeIDs moves the probe counter past ids a cut-off or dropped attempt already used, so a
+// rerun's probes never share an id with the abandoned ones. Only a rerun or the stop step reads the record.
+func (r *Runner) skipUsedProbeIDs(ctx context.Context, sc *Scan, st *pipeline.State) error {
+	if run := stepOf(ctx); run == nil || (run.attempt <= 1 && run.kind != StepStop) {
+		return nil
+	}
+	n, err := highestProbe(filepath.Join(r.recordDir(sc), "events.jsonl"))
+	if err != nil {
+		return err
+	}
+	st.ProbeCount = max(st.ProbeCount, n)
+	return nil
+}
+
+// highestProbe is the largest n of a probe.started event's P<n> id in an events file.
+func highestProbe(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 256<<20)
+	highest := 0
+	for sc.Scan() {
+		var ev struct {
+			Type string `json:"type"`
+			Data struct {
+				ProbeID string `json:"probeId"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Type != "probe.started" {
+			continue
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(ev.Data.ProbeID, "P")); err == nil {
+			highest = max(highest, n)
+		}
+	}
+	return highest, sc.Err()
 }
 
 // answer loads the checkpoint answer an apply step applies.
@@ -322,7 +388,7 @@ func (r *Runner) answer(ctx context.Context, scanID uuid.UUID, step Step) (*pipe
 	}
 	a := &pipeline.Answer{CheckpointID: cp.ID.String(), View: cp.View, Decision: *cp.Decision}
 	// A checkpoint nobody answered was answered by the service (unattended mode).
-	a.DecidedBy = "service"
+	a.DecidedBy = pipeline.ServiceAnswer
 	if cp.AnsweredBy != nil {
 		a.DecidedBy = cp.AnsweredBy.String()
 	}

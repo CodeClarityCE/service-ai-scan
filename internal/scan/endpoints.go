@@ -32,6 +32,8 @@ type EndpointRow struct {
 	Model         string    `bun:"model"`
 	BaseURL       string    `bun:"base_url"`
 	ContextLength *int      `bun:"context_length"`
+	// OrganizationID is the endpoint's organization, for log context.
+	OrganizationID uuid.UUID `bun:"organizationId,type:uuid"`
 }
 
 // endpointKeyRow holds an endpoint's sealed API key, read only to send a request.
@@ -166,7 +168,7 @@ type result struct {
 func (p *Preflight) check(ctx context.Context, e EndpointRow) bool {
 	err := p.Check(ctx, e)
 	now := p.Now()
-	log := p.Log.WithField("endpoint_id", e.ID)
+	log := p.Log.WithFields(logrus.Fields{"endpoint_id": e.ID, "organization_id": e.OrganizationID})
 	if serr := p.Store.SetEndpointStatus(ctx, e.ID, err, now); serr != nil {
 		log.WithError(serr).Warn("could not store the endpoint check")
 	}
@@ -272,4 +274,46 @@ func EndpointFor(p netguard.Policy, key func(ctx context.Context, id uuid.UUID) 
 func chatClient(base string, p netguard.Policy) *http.Client {
 	p.Timeout = 60 * time.Minute
 	return netguard.Client(base, p)
+}
+
+// ConsentTextVersion mirrors the API's CONSENT_TEXT_VERSION (ai-scan-consent.ts); keep both in step.
+const ConsentTextVersion = 1
+
+// repinConsent checks that a new hosted scan may start under its endpoint's latest consent: same
+// model and base URL, not withdrawn, current text. It pins that consent on the scan when it changed.
+func repinConsent(ctx context.Context, tx bun.Tx, q *Scan) (bool, error) {
+	if kind, _ := q.Endpoint["kind"].(string); kind != KindAnthropic {
+		return true, nil
+	}
+	if q.EndpointID == nil {
+		return false, nil
+	}
+	var latest []struct {
+		ID          uuid.UUID  `bun:"id"`
+		Model       string     `bun:"model"`
+		BaseURL     string     `bun:"base_url"`
+		TextVersion int        `bun:"text_version"`
+		WithdrawnOn *time.Time `bun:"withdrawn_on"`
+	}
+	err := tx.NewRaw(`SELECT id, model, base_url, text_version, withdrawn_on FROM ai_scan_endpoint_consent
+		WHERE "endpointId" = ? AND provider = ? ORDER BY given_on DESC LIMIT 1`, *q.EndpointID, KindAnthropic).Scan(ctx, &latest)
+	if err != nil {
+		return false, err
+	}
+	model, _ := q.Endpoint["model"].(string)
+	base, _ := q.Endpoint["baseUrl"].(string)
+	if len(latest) == 0 {
+		return false, nil
+	}
+	c := latest[0]
+	if c.WithdrawnOn != nil || c.TextVersion < ConsentTextVersion || c.Model != model || c.BaseURL != base {
+		return false, nil
+	}
+	if pinned, _ := q.Endpoint["consentId"].(string); pinned != c.ID.String() {
+		q.Endpoint["consentId"] = c.ID.String()
+		if _, err := tx.NewUpdate().Model((*Scan)(nil)).Set("endpoint = ?", q.Endpoint).Where("id = ?", q.ID).Exec(ctx); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

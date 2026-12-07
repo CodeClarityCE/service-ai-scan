@@ -38,7 +38,7 @@ message is cut to its status and first 200 characters (`model.ErrorDetail`).
 | ------------------------------- | ----------------------------------- | -------------------------------------------------------------------- |
 | `AI_SCAN_ENDPOINT`              |                                     | Unset: each scan runs on its organization endpoint. `fake`: scripted |
 | `AI_SCAN_ALLOWED_PRIVATE_HOSTS` |                                     | Endpoint hosts allowed on private addresses, comma-separated         |
-| `AI_SCAN_REPLICAS`              | `1`                                 | Scans that run at once; capped by the workers listening              |
+| `AI_SCAN_REPLICAS`              | `1`                                 | Scans at once; capped by the workers listening, warns if unequal     |
 | `AI_SCAN_RECORDS_DIR`           | `/records`                          | Scan records and source archives                                     |
 | `AI_SCAN_SCRATCH_DIR`           | `/scratch`                          | This pair's unpacked source                                          |
 | `AI_SCAN_TOOLS_SOCKET`          | `/run/ai-scan-tools/tools.sock`     | The tools socket                                                     |
@@ -65,12 +65,16 @@ settings fixed in code.
 - Capacity: the oldest queued scan whose endpoint has room starts first, so a scan on a free
   endpoint passes older ones on a full endpoint. Ollama endpoints share capacity per normalized
   base URL across organizations, at the smallest `max_concurrent_scans` among their rows; other
-  kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not.
+  kinds count per endpoint row. Running scans count; scans waiting at a checkpoint do not, and an
+  answered checkpoint queues its scan again until a slot is free.
+- Consent: a new scan on a hosted endpoint starts only under the endpoint's latest consent, given
+  for its model and base URL, not withdrawn, at the current text version (`ConsentTextVersion`,
+  kept in step with the API's `CONSENT_TEXT_VERSION`); the scan pins that consent at admission.
 - Private hosts: every connection to an endpoint checks the resolved address and refuses private,
   loopback and link-local destinations (cloud metadata included) unless the URL's host is listed in
   `AI_SCAN_ALLOWED_PRIVATE_HOSTS`. Proxies and redirects are not followed.
 - With `AI_SCAN_ENDPOINT=fake` every scan runs on the scripted endpoint and every endpoint row
-  counts as ready; the dev stack and CI use it.
+  counts as ready; tests and CI use it. The dev stack runs on organization endpoint rows.
 
 ## Companion pipeline
 
@@ -100,11 +104,15 @@ with a `checkpoint` row in `ai_scan_finding_review` by the person who answered.
 Every probe offers only the report tool on its last turn, and reports early once its
 input reaches 96K tokens. A report the model cannot shape is retried once; a summary
 still too long (120 characters, 25 words for a verdict) is cut and marked
-`summaryFallback`. The record holds every model exchange, tool call and answer.
+`summaryFallback` (`summary-fallback` on the probe). Recon still missing a listener's edge
+slice gets one from the harness (`edge-fallback`); an edge slice's triage still missing a
+likelihood for some focus goes on without it (`focus-fallback`). The record holds every
+model exchange, tool call and answer.
 
 At a checkpoint the scan waits (`waiting_for_user`) with a row in
-`ai_scan_checkpoint`. The API checks and stores the answer, then hands the scan the
-`apply` step:
+`ai_scan_checkpoint`. The API checks and stores the answer (with a `suggested` or `typed`
+mark for each decided item, added entry `add:<i>`, note `guidance:<i>` and `redirect`), then
+queues the scan with the `apply` step next; admission resumes it when its endpoint has room:
 
 ```sh
 curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/checkpoints/$CHECKPOINT/answer" \
@@ -126,8 +134,10 @@ hypothesis) and no finding reviewed. No suggestion is applied. The rows have no
 `service-ai-scan replay <record>` runs the pipeline again on a record's model
 responses, tool results and answers, and fails when it produces different events. It
 also fails when a prompt or tool schema changed since the record was made; pass
-`--allow-prompt-drift` to replay anyway. Records with an abandoned step, a stop or a
-failure are refused.
+`--allow-prompt-drift` to replay anyway. An abandoned step's cut-off attempt is skipped
+(its `step.abandoned` says where it began), and a scan stopped at a checkpoint replays up
+to it and then its wrap-up. Records of a failure, of a probe cut short by a stop or the
+cost cap, or of a stop between steps are refused or fail to match.
 
 `make fixtures` regenerates `testdata/records/` by scanning `testdata/fixture-app`
 with a scripted model; run it after an intended prompt or pipeline change, and commit

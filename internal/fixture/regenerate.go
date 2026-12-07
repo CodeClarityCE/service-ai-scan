@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -75,11 +76,19 @@ func Regenerate(ctx context.Context, appDir, recordsDir, name string) error {
 	if name != "companion" {
 		return fmt.Errorf("unknown fixture record %q", name)
 	}
+	return Write(ctx, appDir, filepath.Join(recordsDir, name), 0)
+}
+
+// errStop ends the scripted scan at its stop checkpoint.
+var errStop = errors.New("stopped at a checkpoint")
+
+// Write scans the fixture app into a record in dir. With stopAt above zero the person stops the
+// scan at that checkpoint instead of answering it, as the runner's stop step does.
+func Write(ctx context.Context, appDir, dir string, stopAt int) error {
 	tree, err := treeSHA256(appDir)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Join(recordsDir, name)
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
@@ -103,10 +112,22 @@ func Regenerate(ctx context.Context, appDir, recordsDir, name string) error {
 	}
 	d := &Driver{}
 	n := 0
-	return pipeline.Drive(ctx, e, &pipeline.State{}, "companion", func(v pipeline.View) (pipeline.Answer, error) {
+	st := &pipeline.State{}
+	err = pipeline.Drive(ctx, e, st, "companion", func(v pipeline.View) (pipeline.Answer, error) {
 		n++
+		if n == stopAt {
+			return pipeline.Answer{}, errStop
+		}
 		return pipeline.Answer{CheckpointID: fmt.Sprintf("fixture-checkpoint-%d", n), Decision: d.Decide(v), DecidedBy: "fixture-driver", DecisionMs: 1000}, nil
 	})
+	if !errors.Is(err, errStop) {
+		return err
+	}
+	if err := e.WrapUp(ctx, st); err != nil {
+		return err
+	}
+	_, err = w.Append("scan.stopped", map[string]any{"status": "stopped", "reason": "Stopped by a user."})
+	return err
 }
 
 type writer struct{ w *record.Writer }

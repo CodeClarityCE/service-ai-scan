@@ -56,7 +56,32 @@ type answerEvent struct {
 
 // unsupported events come from the runner, not the pipeline: replay takes finished records only.
 var unsupported = map[string]string{
-	"step.abandoned": "a step was cut off and rerun", "scan.stopped": "the scan was stopped", "scan.failed": "the scan failed",
+	"scan.failed": "the scan failed", "probe.skipped": "a probe was skipped at the cost cap",
+}
+
+// errStopPoint ends the replay where a stopped scan was waiting; its wrap-up follows.
+var errStopPoint = errors.New("the scan was stopped here")
+
+// withoutAbandoned drops each cut-off attempt's events and the runner's step.abandoned marker,
+// leaving the events of the steps that completed.
+func withoutAbandoned(events []record.Event) ([]record.Event, error) {
+	var kept []record.Event
+	for _, e := range events {
+		if e.Type != "step.abandoned" {
+			kept = append(kept, e)
+			continue
+		}
+		var m struct {
+			FromEvent *int `json:"fromEvent"`
+		}
+		if err := json.Unmarshal(e.Data, &m); err != nil || m.FromEvent == nil {
+			return nil, fmt.Errorf("event %d: the record does not say where the abandoned attempt began", e.Seq)
+		}
+		for len(kept) > 0 && kept[len(kept)-1].Seq >= *m.FromEvent {
+			kept = kept[:len(kept)-1]
+		}
+	}
+	return kept, nil
 }
 
 func sum(v any) string {
@@ -137,8 +162,17 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	if err != nil {
 		return rep, err
 	}
+	events, err := withoutAbandoned(rec.Events)
+	if err != nil {
+		return rep, err
+	}
+	// A scan stopped at a checkpoint ends with the runner's scan.stopped after its wrap-up.
+	stopped := len(events) > 0 && events[len(events)-1].Type == "scan.stopped"
+	if stopped {
+		events = events[:len(events)-1]
+	}
 	f := &feed{report: &rep, allow: allowDrift}
-	for _, e := range rec.Events {
+	for _, e := range events {
 		if why, ok := unsupported[e.Type]; ok {
 			return rep, fmt.Errorf("replay takes finished records only: %s", why)
 		}
@@ -156,6 +190,14 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 			var x answerEvent
 			err = json.Unmarshal(e.Data, &x)
 			f.answers = append(f.answers, x)
+		case "probe.finished":
+			var x struct {
+				Outcome string `json:"outcome"`
+			}
+			err = json.Unmarshal(e.Data, &x)
+			if x.Outcome == pipeline.OutcomeStopped {
+				return rep, errors.New("replay takes finished records only: a probe was cut short by a stop")
+			}
 		}
 		if err != nil {
 			return rep, fmt.Errorf("event %d (%s): %w", e.Seq, e.Type, err)
@@ -167,6 +209,9 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	log.SetOutput(io.Discard)
 	e := &pipeline.Engine{Endpoint: f, Tools: f, Record: out, Log: log, Now: func() time.Time { return time.Time{} }}
 	decide := func(pipeline.View) (pipeline.Answer, error) {
+		if rep.Checkpoints >= len(f.answers) && stopped {
+			return pipeline.Answer{}, errStopPoint
+		}
 		if rep.Checkpoints >= len(f.answers) {
 			return pipeline.Answer{}, fmt.Errorf("the replay reached checkpoint %d; the record answered %d", rep.Checkpoints+1, len(f.answers))
 		}
@@ -174,10 +219,17 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 		rep.Checkpoints++
 		return pipeline.Answer{CheckpointID: a.CheckpointID, Decision: a.Decision, DecidedBy: a.DecidedBy, DecisionMs: a.DecisionMs, WhyCount: a.WhyCount}, nil
 	}
-	if err := pipeline.Drive(ctx, e, &pipeline.State{}, mode, decide); err != nil {
+	st := &pipeline.State{}
+	err = pipeline.Drive(ctx, e, st, mode, decide)
+	if errors.Is(err, errStopPoint) {
+		err = e.WrapUp(ctx, st)
+	} else if err == nil && stopped {
+		err = errors.New("the record was stopped, but the replay ran to its end")
+	}
+	if err != nil {
 		return rep, err
 	}
-	return rep, compare(rec.Events, out.events)
+	return rep, compare(events, out.events)
 }
 
 // compare checks the replayed events against the recorded ones, apart from request hashes.

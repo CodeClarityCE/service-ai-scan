@@ -88,9 +88,12 @@ func hostedHarness(t *testing.T, capUSD float64) (*dbHarness, *costStub, uuid.UU
 	k := seal(t, "sk-ant-first-key", "ai_scan_endpoint.key:"+endpoint.String())
 	d.exec(t, `INSERT INTO ai_scan_endpoint (id, name, kind, model, base_url, max_concurrent_scans, created_on, "organizationId", key_ciphertext, key_nonce, key_id)
 		VALUES (?, 'Hosted', 'anthropic', 'claude-opus-5-5', ?, 4, now(), ?, ?, ?, ?)`, endpoint, stub.srv.URL, uuid.New(), k.Ciphertext, k.Nonce, k.KeyID)
+	consent := uuid.New()
+	d.exec(t, `INSERT INTO ai_scan_endpoint_consent (id, given_on, provider, model, base_url, text_version, text_hash, "endpointId")
+		VALUES (?, now(), 'anthropic', 'claude-opus-5-5', ?, ?, 'h', ?)`, consent, stub.srv.URL, ConsentTextVersion, endpoint)
 	frozen, _ := json.Marshal(map[string]any{
 		"id": endpoint, "name": "Hosted", "kind": "anthropic", "model": "claude-opus-5-5", "baseUrl": stub.srv.URL,
-		"maxConcurrentScans": 4, "maxCostPerScanUsd": capUSD, "consentId": uuid.New(),
+		"maxConcurrentScans": 4, "maxCostPerScanUsd": capUSD, "consentId": consent,
 		"priceTable": map[string]float64{"input": 4, "output": 20, "cache_write": 8, "cache_read": 0.2},
 	})
 	d.exec(t, `UPDATE ai_scan SET endpoint = ?, "endpointId" = ? WHERE id = ?`, string(frozen), endpoint, d.scan)
@@ -127,6 +130,10 @@ func TestHostedScanStopsAtItsCostCapAndUsesAReplacedKeyAtTheNextRequest(t *testi
 	}
 	if sc.Progress == nil || sc.Progress.CostUSD == nil || *sc.Progress.CostUSD != 4 || sc.Progress.CostCapUSD == nil || *sc.Progress.CostCapUSD != 3.5 {
 		t.Fatalf("progress %+v", sc.Progress)
+	}
+	// Each stub turn reports 50,000 output tokens.
+	if sc.Progress.OutputTokens != 200000 || sc.Progress.InputTokens != 0 {
+		t.Fatalf("tokens %d in, %d out", sc.Progress.InputTokens, sc.Progress.OutputTokens)
 	}
 	logs := d.logs.String()
 	if strings.Contains(logs, "sk-ant-") {
@@ -212,8 +219,12 @@ func TestPreflightLooksTheHostedModelUpWithTheStoredKey(t *testing.T) {
 
 func TestHostedScanWithoutAPinnedConsentFailsBeforeSendingAnything(t *testing.T) {
 	d, stub, _ := hostedHarness(t, 10)
-	d.exec(t, `UPDATE ai_scan SET endpoint = endpoint - 'consentId' WHERE id = ?`, d.scan)
-	d.admit(t)
+	// Admission would hold such a scan; this checks the runner's own guard behind it.
+	d.exec(t, `UPDATE ai_scan SET endpoint = endpoint - 'consentId', status = 'running', step_seq = 1,
+		next_step = '{"kind":"snapshot"}', started_on = now(), heartbeat_at = now() WHERE id = ?`, d.scan)
+	if err := d.runner.Publish(Message{ScanID: d.scan, Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
 	d.run(t)
 	sc := d.get(t)
 	if sc.Status != StatusFailed || sc.FailureReason == nil || !strings.Contains(*sc.FailureReason, "consent") || len(stub.turns()) != 0 {

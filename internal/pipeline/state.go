@@ -32,7 +32,9 @@ const (
 
 // State is everything the pipeline carries between steps. The scan row stores it as JSON.
 type State struct {
-	Mode           string        `json:"mode"`
+	Mode string `json:"mode"`
+	// RecordEvents is how many record events there were when the runner saved this state.
+	RecordEvents   *int          `json:"recordEvents,omitempty"`
 	ProbeCount     int           `json:"probeCount"`
 	HypothesisNext int           `json:"hypothesisNext"`
 	FindingNext    int           `json:"findingNext"`
@@ -82,6 +84,9 @@ type EntryPoint struct {
 	File        string `json:"file"`
 	Description string `json:"description"`
 }
+
+// GapCeiling is the source of a gap left by a slice past the slice ceiling.
+const GapCeiling = "ceiling"
 
 // Gap is an entry point no slice covers, flagged at the recon checkpoint.
 type Gap struct {

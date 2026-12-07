@@ -30,6 +30,8 @@ type Store interface {
 	RequestStop(ctx context.Context, id uuid.UUID, reason string) error
 	// AddCost adds to the scan's running cost and returns the new total.
 	AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error)
+	// AddTokens adds one model turn's tokens to the progress line.
+	AddTokens(ctx context.Context, id uuid.UUID, input, output int) error
 	// SaveProgress appends the probe's duration when given, then rewrites the progress line.
 	SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Duration, pp PipelineProgress) error
 	// Claim takes the step for this worker: allowed when nobody claimed it yet or the last claim's
@@ -129,9 +131,8 @@ func (s *DBStore) Fail(ctx context.Context, id uuid.UUID, seq int, reason string
 	})
 }
 
-// auditEnd writes the organization's audit entry for a scan that failed, or that the service
-// stopped on its own; the API audits a user's stop when it is asked. No failure details or
-// source text go in: a stop reason is one of the service's fixed sentences.
+// auditEnd audits a scan that failed or that the service stopped itself (the API audits user
+// stops). No failure details or source text go in, only the service's fixed stop sentences.
 func (s *DBStore) auditEnd(ctx context.Context, tx bun.Tx, id uuid.UUID, status string) error {
 	if status != StatusFailed && status != StatusStopped {
 		return nil
@@ -249,6 +250,15 @@ func (s *DBStore) SaveProgress(ctx context.Context, id uuid.UUID, probe *time.Du
 	})
 }
 
+func (s *DBStore) AddTokens(ctx context.Context, id uuid.UUID, input, output int) error {
+	_, err := s.DB.NewUpdate().Model((*Scan)(nil)).
+		Set(`progress = COALESCE(progress, '{}'::jsonb) || jsonb_build_object(
+			'inputTokens', COALESCE((progress->>'inputTokens')::bigint, 0) + ?,
+			'outputTokens', COALESCE((progress->>'outputTokens')::bigint, 0) + ?)`, input, output).
+		Where("id = ?", id).Exec(ctx)
+	return err
+}
+
 func (s *DBStore) AddCost(ctx context.Context, id uuid.UUID, usd float64) (float64, error) {
 	var total float64
 	err := s.DB.NewUpdate().Model((*Scan)(nil)).Set("cost_usd = cost_usd + ?", usd).
@@ -282,12 +292,11 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			return err
 		}
 		var queued []Scan
-		err = tx.NewSelect().Model(&queued).Column("id", "endpoint", "endpointId").Where("status = ?", StatusQueued).
-			OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
+		err = tx.NewSelect().Model(&queued).Column("id", "endpoint", "endpointId", "started_on", "step_seq").
+			Where("status = ?", StatusQueued).OrderExpr("created_on, id").For("UPDATE SKIP LOCKED").Scan(ctx)
 		if err != nil {
 			return err
 		}
-		first := &Step{Kind: StepSnapshot}
 		for _, q := range queued {
 			if len(admitted) >= room {
 				break
@@ -295,18 +304,25 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 			if allow != nil && !allow(q.EndpointID) {
 				continue
 			}
+			// A scan queued again after a checkpoint answer is under way; only new scans need current consent.
+			if q.StartedOn == nil {
+				ok, err := repinConsent(ctx, tx, &q)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			}
 			if !capacity.take(&q) {
 				continue
 			}
-			now := s.Now()
-			if _, err := tx.NewUpdate().Model((*Scan)(nil)).
-				Set("status = ?", StatusRunning).Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").
-				Set("stage = ?", first.Kind).Set("started_on = ?", now).Set("heartbeat_at = ?", now).
-				Where("id = ?", q.ID).Exec(ctx); err != nil {
+			seq, err := s.start(ctx, tx, &q)
+			if err != nil {
 				return err
 			}
 			// A message for a scan whose admission then rolls back is dropped as stale.
-			if err := publish(Message{ScanID: q.ID, Seq: 1}); err != nil {
+			if err := publish(Message{ScanID: q.ID, Seq: seq}); err != nil {
 				return err
 			}
 			admitted = append(admitted, q.ID)
@@ -317,6 +333,21 @@ func (s *DBStore) Admit(ctx context.Context, limit int, allow func(endpoint *uui
 		return nil, err
 	}
 	return admitted, nil
+}
+
+// start runs an admitted scan: a new one from its snapshot, an answered one from the step it has next.
+func (s *DBStore) start(ctx context.Context, tx bun.Tx, q *Scan) (int, error) {
+	now := s.Now()
+	up := tx.NewUpdate().Model((*Scan)(nil)).Set("status = ?", StatusRunning).Set("heartbeat_at = ?", now).
+		Set("requeued_at = NULL").Where("id = ?", q.ID)
+	if q.StartedOn != nil {
+		_, err := up.Exec(ctx)
+		return q.StepSeq, err
+	}
+	first := &Step{Kind: StepSnapshot}
+	_, err := up.Set("step_seq = 1").Set("next_step = ?", first).Set("step_attempt = 0").
+		Set("stage = ?", first.Kind).Set("started_on = ?", now).Exec(ctx)
+	return 1, err
 }
 
 func checkOne(res sql.Result, err error) error {

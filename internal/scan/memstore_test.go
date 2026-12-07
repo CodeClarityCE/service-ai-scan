@@ -166,6 +166,8 @@ func (m *memStore) StopAbandoned(context.Context, time.Time, string, func(Messag
 	return nil, nil
 }
 
+func (m *memStore) AddTokens(context.Context, uuid.UUID, int, int) error { return nil }
+
 func (m *memStore) SaveProgress(context.Context, uuid.UUID, *time.Duration, PipelineProgress) error {
 	return nil
 }
