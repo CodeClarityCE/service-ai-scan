@@ -205,7 +205,7 @@ func (s *Server) taintRules() map[string]bool {
 			if err != nil || d.IsDir() || strings.Contains(p, ".test.") || (!strings.HasSuffix(p, ".yaml") && !strings.HasSuffix(p, ".yml")) {
 				return nil
 			}
-			f, err := os.Open(p)
+			f, err := os.Open(p) //nolint:gosec // a rule file under the image's own rule folder
 			if err != nil {
 				return nil
 			}

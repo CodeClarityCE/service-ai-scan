@@ -38,8 +38,8 @@ func TestReadVerifiesChain(t *testing.T) {
 func TestReadNamesTamperedEvent(t *testing.T) {
 	w := newRecord(t)
 	path := filepath.Join(w.Dir(), eventsFile)
-	data, _ := os.ReadFile(path)
-	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "model.exchange\"}", "model.exchangE\"}", 1)), 0o640); err != nil {
+	data, _ := os.ReadFile(path) //nolint:gosec // a file in the test's own temp folder
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "model.exchange\"}", "model.exchangE\"}", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, err := Read(w.Dir())
@@ -51,9 +51,9 @@ func TestReadNamesTamperedEvent(t *testing.T) {
 func TestReadRejectsDroppedTail(t *testing.T) {
 	w := newRecord(t)
 	path := filepath.Join(w.Dir(), eventsFile)
-	data, _ := os.ReadFile(path)
+	data, _ := os.ReadFile(path) //nolint:gosec // a file in the test's own temp folder
 	lines := strings.SplitAfter(string(data), "\n")
-	if err := os.WriteFile(path, []byte(strings.Join(lines[:2], "")), 0o640); err != nil {
+	if err := os.WriteFile(path, []byte(strings.Join(lines[:2], "")), 0o600); err != nil { //nolint:gosec // a file in the test's own temp folder
 		t.Fatal(err)
 	}
 	if _, err := Open(w.Dir(), fixedNow); err == nil {
@@ -83,7 +83,7 @@ func TestOpenMovesHeadAfterCrashBeforeHeadWrite(t *testing.T) {
 	w := newRecord(t)
 	rec, _ := Read(w.Dir())
 	// Point the head one event back, as if the process died after writing the line.
-	if err := os.WriteFile(filepath.Join(w.Dir(), headFile), []byte(rec.Events[2].PrevHash+"\n"), 0o640); err != nil {
+	if err := os.WriteFile(filepath.Join(w.Dir(), headFile), []byte(rec.Events[2].PrevHash+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(w.Dir(), fixedNow); err != nil {

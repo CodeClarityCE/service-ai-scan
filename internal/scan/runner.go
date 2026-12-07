@@ -341,7 +341,7 @@ func (r *Runner) skipUsedProbeIDs(ctx context.Context, sc *Scan, st *pipeline.St
 	if run := stepOf(ctx); run == nil || (run.attempt <= 1 && run.kind != StepStop) {
 		return nil
 	}
-	n, err := highestProbe(filepath.Join(r.recordDir(sc), "events.jsonl"))
+	n, err := highestProbe(r.recordDir(sc))
 	if err != nil {
 		return err
 	}
@@ -349,9 +349,9 @@ func (r *Runner) skipUsedProbeIDs(ctx context.Context, sc *Scan, st *pipeline.St
 	return nil
 }
 
-// highestProbe is the largest n of a probe.started event's P<n> id in an events file.
-func highestProbe(path string) (int, error) {
-	f, err := os.Open(path)
+// highestProbe is the largest n of a probe.started event's P<n> id in a record's events file.
+func highestProbe(dir string) (int, error) {
+	f, err := os.OpenInRoot(dir, "events.jsonl")
 	if err != nil {
 		return 0, err
 	}
@@ -465,7 +465,7 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 	if err := r.alive(ctx, sc.ID); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(r.scanDir(sc), 0o750); err != nil {
+	if err := os.MkdirAll(r.scanDir(sc), 0o700); err != nil {
 		return err
 	}
 	sha, err := source.Snapshot(r.checkoutPath(sc, a), r.archive(sc))

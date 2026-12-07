@@ -16,7 +16,7 @@ var (
 )
 
 // The API signs the same vector (api ai-scan-record-token.spec.ts); the value comes from openssl.
-const vectorToken = "1796558400.1a6c91539ec05770f0ed178b7d4ce1dedb5fd47a6b2a5082e183773a4daf9f15"
+const vectorToken = "1796558400.1a6c91539ec05770f0ed178b7d4ce1dedb5fd47a6b2a5082e183773a4daf9f15" //nolint:gosec // a public test vector signed with a fixed test key
 
 func TestSignMatchesTheSharedVector(t *testing.T) {
 	if got := Sign(vectorKey, vectorOrg, vectorScan, vectorExp); got != vectorToken {

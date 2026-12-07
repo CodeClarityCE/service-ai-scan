@@ -7,7 +7,7 @@ require (
 	github.com/CodeClarityCE/utility-boilerplates v0.0.21-alpha
 	github.com/anthropics/anthropic-sdk-go/v2 v2.18.0
 	github.com/google/uuid v1.6.0
-	github.com/klauspost/compress v1.20.1
+	github.com/klauspost/compress v1.20.2
 	github.com/rabbitmq/amqp091-go v1.17.0
 	github.com/sirupsen/logrus v1.10.2
 	github.com/uptrace/bun v1.2.18

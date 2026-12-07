@@ -19,11 +19,11 @@ func sourceTree(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	must(os.MkdirAll(filepath.Join(root, "src", "routes"), 0o755))
-	must(os.WriteFile(filepath.Join(root, "src", "app.ts"), []byte("line one\nline two\nline three\n"), 0o644))
-	must(os.WriteFile(filepath.Join(root, "src", "routes", "user.ts"), []byte("export {}\n"), 0o644))
+	must(os.MkdirAll(filepath.Join(root, "src", "routes"), 0o700))
+	must(os.WriteFile(filepath.Join(root, "src", "app.ts"), []byte("line one\nline two\nline three\n"), 0o600))
+	must(os.WriteFile(filepath.Join(root, "src", "routes", "user.ts"), []byte("export {}\n"), 0o600))
 	outside := t.TempDir()
-	must(os.WriteFile(filepath.Join(outside, "secret"), []byte("nope"), 0o644))
+	must(os.WriteFile(filepath.Join(outside, "secret"), []byte("nope"), 0o600))
 	must(os.Symlink(filepath.Join(outside, "secret"), filepath.Join(root, "escape")))
 	return root
 }
@@ -76,7 +76,7 @@ func TestUnknownToolIsRefused(t *testing.T) {
 // A ripgrep that prints a path outside the source is a containment failure.
 func TestSearchOutsideSourceIsContainmentFailure(t *testing.T) {
 	fake := filepath.Join(t.TempDir(), "rg")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '/etc/passwd\\0001:root\\n'\n"), 0o755); err != nil {
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf '/etc/passwd\\0001:root\\n'\n"), 0o700); err != nil { //nolint:gosec // the fake ripgrep must be executable
 		t.Fatal(err)
 	}
 	s := &Server{Root: sourceTree(t), Ripgrep: fake}

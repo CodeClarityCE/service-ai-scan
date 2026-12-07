@@ -46,9 +46,15 @@ func (c *clock) now() time.Time {
 }
 
 // treeSHA256 hashes every file's path and bytes, in path order.
-func treeSHA256(root string) (string, error) {
+func treeSHA256(dir string) (string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	fsys := root.FS()
 	var paths []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
 			paths = append(paths, p)
 		}
@@ -59,13 +65,12 @@ func treeSHA256(root string) (string, error) {
 	}
 	sort.Strings(paths)
 	h := sha256.New()
-	for _, p := range paths {
-		rel, _ := filepath.Rel(root, p)
-		b, err := os.ReadFile(p)
+	for _, rel := range paths {
+		b, err := fs.ReadFile(fsys, rel)
 		if err != nil {
 			return "", err
 		}
-		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", filepath.ToSlash(rel), len(b))
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", rel, len(b))
 		_, _ = h.Write(b)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

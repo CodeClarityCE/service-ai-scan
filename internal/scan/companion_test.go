@@ -351,11 +351,11 @@ func findingRows(t *testing.T, d *dbHarness) []byte {
 func checkGolden(t *testing.T, path string, got []byte) {
 	t.Helper()
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
-		if err := os.WriteFile(path, got, 0o644); err != nil {
+		if err := os.WriteFile(path, got, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want, err := os.ReadFile(path)
+	want, err := os.ReadFile(path) //nolint:gosec // a golden file path written in the test
 	if err != nil {
 		t.Fatal(err)
 	}

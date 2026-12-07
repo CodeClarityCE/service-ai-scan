@@ -40,10 +40,10 @@ func newHarness(t *testing.T, replies func(model.Request, int) ([]model.Block, s
 	download := t.TempDir()
 	commit := "abc123"
 	checkout := filepath.Join(download, org.String(), "projects", project.String(), commit)
-	if err := os.MkdirAll(filepath.Join(checkout, "src"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(checkout, "src"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(checkout, "src", "app.ts"), []byte("const secret = '"+canary+"';\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(checkout, "src", "app.ts"), []byte("const secret = '"+canary+"';\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	scratch := t.TempDir()
@@ -113,7 +113,7 @@ func newFixtureHarness(t *testing.T) *harness {
 	if err := os.CopyFS(checkout, os.DirFS("../../testdata/fixture-app")); err != nil {
 		t.Fatal(err)
 	}
-	f, err := os.OpenFile(filepath.Join(checkout, "src", "server.ts"), os.O_APPEND|os.O_WRONLY, 0)
+	f, err := os.OpenFile(filepath.Join(checkout, "src", "server.ts"), os.O_APPEND|os.O_WRONLY, 0) //nolint:gosec // a file in the test's own temp folder
 	if err != nil {
 		t.Fatal(err)
 	}

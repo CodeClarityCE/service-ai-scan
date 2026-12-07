@@ -44,7 +44,7 @@ func (w *cappedWriter) Write(p []byte) (int, error) {
 func run(ctx context.Context, argv []string, env []string, dir string, maxStdout int, timeout time.Duration) (runResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // argv[0] is a configured tool binary; model input only fills flag values, with no shell
 	cmd.Env = env
 	cmd.Dir = dir
 	cmd.Stdin = nil
