@@ -159,6 +159,28 @@ func TestLogsNeverHoldSource(t *testing.T) {
 	}
 }
 
+func TestABranchAnalysisRecordsTheCommitOfItsCheckout(t *testing.T) {
+	h := newFixtureHarness(t)
+	sc := h.store.scans[h.scan]
+	a := h.store.analyses[*sc.AnalysisID]
+	projects := filepath.Join(h.runner.DownloadPath, sc.OrganizationID.String(), "projects", sc.ProjectID.String())
+	if err := os.Rename(filepath.Join(projects, *a.Commit), filepath.Join(projects, a.Branch)); err != nil {
+		t.Fatal(err)
+	}
+	a.Commit = nil
+	want := strings.Repeat("c", 40)
+	if err := os.MkdirAll(filepath.Join(projects, a.Branch, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projects, a.Branch, ".git", "HEAD"), []byte(want+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.drain(t)
+	if sc.SourceCommit == nil || *sc.SourceCommit != want {
+		t.Fatalf("source commit %v", sc.SourceCommit)
+	}
+}
+
 func TestMissingCheckoutFailsWithRunAnalysisFirst(t *testing.T) {
 	h := newHarness(t, readsTheSecret)
 	h.runner.DownloadPath = t.TempDir()

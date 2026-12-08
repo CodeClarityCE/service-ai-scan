@@ -30,6 +30,7 @@ const (
 	FallbackSummary = "summary-fallback"
 	FallbackEdge    = "edge-fallback"
 	FallbackFocus   = "focus-fallback"
+	FallbackAdvice  = "advice-fallback"
 )
 
 // probeSpec is one probe to run.

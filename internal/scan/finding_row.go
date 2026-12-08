@@ -29,6 +29,7 @@ type findingDetail struct {
 	SourceToSink []detailStep     `json:"source_to_sink"`
 	Citations    []detailCitation `json:"citations"`
 	Verifier     *detailVerifier  `json:"verifier"`
+	Advice       *pipeline.Advice `json:"advice"`
 	Overlap      []detailOverlap  `json:"overlap"`
 	Pass         *int             `json:"pass"`
 }
@@ -97,6 +98,7 @@ func newFindingDetail(f *pipeline.Finding) findingDetail {
 	}
 	if v := f.Verdict; v != nil {
 		d.Verifier = &detailVerifier{Summary: v.Summary, Reason: v.Reason, Probe: nullStr(v.Probe)}
+		d.Advice = v.Advice
 	}
 	for _, o := range f.Overlap {
 		by := "model"

@@ -238,7 +238,13 @@ func verdict(file string, retried bool) map[string]any {
 		return v
 	}
 	return map[string]any{"verdict": "confirmed", "summary": "Request input reaches the sink unchecked.",
-		"reason": "The path from the request to the sink has no check.", "sourceToSink": steps, "observations": []any{}}
+		"reason": "The path from the request to the sink has no check.", "sourceToSink": steps,
+		"advice": map[string]any{
+			"attacker": "Anyone who can send a request to this route.",
+			"impact":   "They control what the sink in " + file + " does.",
+			"fix":      "Check the request input in " + file + " before it reaches the sink.",
+			"test":     "Send a request with unexpected input and expect it to be refused.",
+		}, "observations": []any{}}
 }
 
 // EdgeScan is what the pinned edge rules report on the fixture app.

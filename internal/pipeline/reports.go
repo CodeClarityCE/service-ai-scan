@@ -337,17 +337,39 @@ type verdictReport struct {
 	Summary      string           `json:"summary"`
 	Reason       string           `json:"reason"`
 	SourceToSink []Location       `json:"sourceToSink"`
+	Advice       *Advice          `json:"advice,omitempty"`
 	Observations []rawObservation `json:"observations"`
+}
+
+// missingAdvice names what a confirmation's advice lacks; a refuted finding needs none.
+func missingAdvice(r verdictReport) []string {
+	if r.Verdict != "confirmed" {
+		return nil
+	}
+	if r.Advice == nil {
+		return []string{"advice is missing for a confirmation"}
+	}
+	var out []string
+	for _, f := range []struct{ name, text string }{
+		{"attacker", r.Advice.Attacker}, {"impact", r.Advice.Impact}, {"fix", r.Advice.Fix}, {"test", r.Advice.Test},
+	} {
+		if strings.TrimSpace(f.text) == "" {
+			out = append(out, "advice."+f.name)
+		}
+	}
+	return out
 }
 
 func verifierReport() report {
 	return report{
 		tool: model.Tool{
 			Name:        ToolVerdict,
-			Description: "Finish verification with your verdict: confirmed (with every source-to-sink step you read) or refuted (with the reason), and a one-sentence summary of at most 25 words." + obsText,
+			Description: "Finish verification with your verdict: confirmed (with every source-to-sink step you read, and advice) or refuted (with the reason), and a one-sentence summary of at most 25 words." + obsText,
 			InputSchema: obj(map[string]any{
 				"verdict": enum([]string{"confirmed", "refuted"}), "summary": str, "reason": str,
-				"sourceToSink": map[string]any{"type": "array", "items": location}, "observations": obsItems,
+				"sourceToSink": map[string]any{"type": "array", "items": location},
+				"advice":       obj(map[string]any{"attacker": str, "impact": str, "fix": str, "test": str}, "attacker", "impact", "fix", "test"),
+				"observations": obsItems,
 			}, "verdict", "summary", "reason", "sourceToSink", "observations"),
 		},
 		parse: func(raw json.RawMessage) parsed {

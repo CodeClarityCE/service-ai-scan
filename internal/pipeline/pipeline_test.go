@@ -170,6 +170,41 @@ func TestATooLongVerdictSummaryIsCutToTwentyFiveWordsAfterTheRetry(t *testing.T)
 	}
 }
 
+func TestAConfirmationWithoutAdviceIsAskedOnceMoreAndStillCounts(t *testing.T) {
+	advice := map[string]any{"attacker": "any user", "impact": "reads all rows", "fix": "check the owner", "test": "another user gets 403"}
+	for name, c := range map[string]struct {
+		given any
+		want  bool
+	}{"given on the retry": {advice, true}, "never given": {nil, false}} {
+		t.Run(name, func(t *testing.T) {
+			ep := &endpoint{}
+			ep.reply = func(model.Request, int) model.Exchange {
+				in := map[string]any{"verdict": "confirmed", "summary": "It is real.", "reason": "traced", "observations": []any{},
+					"sourceToSink": []any{map[string]any{"file": "src/a.ts", "line": 1, "description": "input"}}}
+				if c.given != nil && len(ep.requests) > 1 {
+					in["advice"] = c.given
+				}
+				return call(ToolVerdict, in)
+			}
+			e, _ := newEngine(ep, "")
+			st := &State{
+				Findings:   []Finding{{Key: "F1", File: "src/a.ts", StartLine: 1, EndLine: 1, Focus: "xss", Hypothesis: "H1"}},
+				ToVerify:   []string{"F1"},
+				Iteration:  &Iteration{Hypothesis: "H1", Passes: 1, Known: []string{"F1"}},
+				Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1", Focus: "xss"}},
+				Slices:     []Slice{{Key: "S1", Kept: true}},
+			}
+			if _, err := e.Run(context.Background(), st, Step{Kind: StepVerify, Key: "F1"}, nil); err != nil {
+				t.Fatal(err)
+			}
+			v := st.Findings[0].Verdict
+			if len(ep.requests) != 2 || !v.Accepted || v.Summary != "It is real." || (v.Advice != nil) != c.want {
+				t.Fatalf("%d requests, verdict %+v", len(ep.requests), v)
+			}
+		})
+	}
+}
+
 func TestTheQueueRunsWithoutAsking(t *testing.T) {
 	st := &State{
 		Slices:     []Slice{{Key: "S1", Kept: true}},

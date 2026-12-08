@@ -92,7 +92,8 @@ after each step.
    looks like the same issue as a picked one. An answer with `"exact": true` investigates
    only the accepted and added hypotheses; without it the scan fills the free places.
 3. `pass`: each picked hypothesis is probed 6 to 12 times; findings get `F<n>` ids,
-   and a new one is checked by the verifier (`verify`). The queue runs without a
+   and a new one is checked by the verifier (`verify`), which adds advice to one it
+   confirms: who can attack, the impact, a fix and a test. The queue runs without a
    question until the stop rules end each hypothesis. A person can skip one through the
    API (`skipped_on` on its row): the service reads it before a hypothesis starts and
    after each pass, and ends it as `user-skipped`.
@@ -101,7 +102,7 @@ after each step.
    right line numbers; any other mismatch is flagged. The findings checkpoint follows.
 
 Each finding row's `verdict` is `accepted`, `refuted` or null (no verdict), and its
-`detail` holds the explanation, source to sink, citations, verifier and overlaps in the
+`detail` holds the explanation, source to sink, citations, verifier, advice and overlaps in the
 shape the API reads (`testdata/finding-rows.json` is the fixture scan's rows). An answer
 at the findings checkpoint sets the review: accept Confirmed, reject False positive,
 with a `checkpoint` row in `ai_scan_finding_review` by the person who answered.

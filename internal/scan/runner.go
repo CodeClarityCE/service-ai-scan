@@ -475,7 +475,9 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 	if err := os.MkdirAll(r.scanDir(sc), 0o700); err != nil {
 		return err
 	}
-	sha, err := source.Snapshot(r.checkoutPath(sc, a), r.archive(sc))
+	checkout := r.checkoutPath(sc, a)
+	head := source.Commit(checkout)
+	sha, err := source.Snapshot(checkout, r.archive(sc))
 	if errors.Is(err, source.ErrCheckoutMissing) {
 		return ErrRunAnalysisFirst
 	}
@@ -485,6 +487,10 @@ func (r *Runner) snapshot(ctx context.Context, sc *Scan, log logrus.FieldLogger)
 	commit := ""
 	if a.Commit != nil {
 		commit = strings.TrimSpace(*a.Commit)
+	}
+	// A branch analysis names no commit, so take the checkout's, unless it moved during the copy.
+	if commit == "" && a.ProjectType != "FILE" && head == source.Commit(checkout) {
+		commit = head
 	}
 	header := map[string]any{
 		"scanId": sc.ID, "organizationId": sc.OrganizationID, "projectId": sc.ProjectID,

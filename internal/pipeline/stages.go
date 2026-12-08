@@ -571,7 +571,8 @@ func (e *Engine) verify(ctx context.Context, st *State, key string) (Outcome, er
 	if err != nil {
 		return Outcome{}, err
 	}
-	res, err := e.runProbe(ctx, st, probeSpec{kind: StepVerify, slice: f.Slice, focus: f.Focus, hypothesis: f.Hypothesis, finding: f.Key, prompt: prompt, report: verifierReport()})
+	res, err := e.runProbe(ctx, st, probeSpec{kind: StepVerify, slice: f.Slice, focus: f.Focus, hypothesis: f.Hypothesis, finding: f.Key, prompt: prompt, report: verifierReport(),
+		soft: func(v any) []string { return missingAdvice(v.(verdictReport)) }, softName: FallbackAdvice})
 	if err != nil {
 		return Outcome{}, err
 	}
@@ -580,6 +581,7 @@ func (e *Engine) verify(ctx context.Context, st *State, key string) (Outcome, er
 		v = Verdict{Accepted: rep.Verdict == "confirmed", Summary: rep.Summary, Reason: rep.Reason, Probe: res.probe, Verified: true}
 		if v.Accepted {
 			v.SourceToSink = rep.SourceToSink
+			v.Advice = rep.Advice
 		}
 		if res.fallback {
 			v.Summary, v.Fallback = verdictFallback(rep), true

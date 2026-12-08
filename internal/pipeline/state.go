@@ -164,6 +164,14 @@ type CitationFlag struct {
 	Detail   string `json:"detail"`
 }
 
+// Advice is the verifier's help with acting on a finding it confirmed.
+type Advice struct {
+	Attacker string `json:"attacker"`
+	Impact   string `json:"impact"`
+	Fix      string `json:"fix"`
+	Test     string `json:"test"`
+}
+
 // Verdict is what the verifier said about a finding.
 type Verdict struct {
 	Accepted     bool       `json:"accepted"`
@@ -172,6 +180,7 @@ type Verdict struct {
 	Reason       string     `json:"reason"`
 	Probe        string     `json:"probe,omitempty"`
 	SourceToSink []Location `json:"sourceToSink"`
+	Advice       *Advice    `json:"advice,omitempty"`
 	Verified     bool       `json:"verified"`
 }
 
