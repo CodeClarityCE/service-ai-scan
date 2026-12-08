@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/CodeClarityCE/service-ai-scan/internal/pipeline"
@@ -21,6 +22,8 @@ type PipelineStore interface {
 	// AnswerItself saves the state, stores the checkpoint already answered with d by the service, and
 	// queues the step that applies it; the scan stays running. It returns that step.
 	AnswerItself(ctx context.Context, id uuid.UUID, seq int, st *pipeline.State, view pipeline.View, d pipeline.Decision) (Step, error)
+	// Skipped reports whether a person asked to skip the scan's hypothesis.
+	Skipped(ctx context.Context, scanID uuid.UUID, key string) (bool, error)
 	// Checkpoint reads one of the scan's checkpoints.
 	Checkpoint(ctx context.Context, scanID, id uuid.UUID) (*Checkpoint, error)
 }
@@ -92,6 +95,13 @@ func (s *DBStore) AnswerItself(ctx context.Context, id uuid.UUID, seq int, st *p
 	return step, err
 }
 
+func (s *DBStore) Skipped(ctx context.Context, scanID uuid.UUID, key string) (bool, error) {
+	var skipped bool
+	err := s.DB.NewRaw(`SELECT EXISTS (SELECT 1 FROM ai_scan_hypothesis WHERE "scanId" = ? AND key = ? AND skipped_on IS NOT NULL)`,
+		scanID, key).Scan(ctx, &skipped)
+	return skipped, err
+}
+
 func (s *DBStore) Checkpoint(ctx context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {
 	cp := &Checkpoint{}
 	err := s.DB.NewSelect().Model(cp).Where(`id = ? AND "scanId" = ?`, id, scanID).Scan(ctx)
@@ -150,7 +160,7 @@ func (s *DBStore) saveState(ctx context.Context, tx bun.Tx, id uuid.UUID, st *pi
 		ovJSON, _ := json.Marshal(nonNil(ov))
 		detail, _ := json.Marshal(map[string]any{
 			"reason": h.Reason, "source": h.Source, "pick": h.Pick, "passes": h.Passes, "stop": h.Stop,
-			"redirectedFrom": h.RedirectedFrom, "confidence": pipeline.Confidence(h.Likelihood), "summaryFallback": h.SummaryFallback,
+			"queue": slices.Index(st.Queue, h.Key) + 1, "confidence": pipeline.Confidence(h.Likelihood), "summaryFallback": h.SummaryFallback,
 		})
 		_, err := tx.ExecContext(ctx, `INSERT INTO ai_scan_hypothesis ("scanId", key, focus, summary, likelihood, severity, overlap, status, detail, created_on, "sliceId")
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM ai_scan_slice WHERE "scanId" = ? AND key = ?))

@@ -14,8 +14,6 @@ type View struct {
 	Slices     []SliceRef `json:"slices"`
 	Catalog    []string   `json:"catalog"`
 	Hypothesis string     `json:"hypothesis,omitempty"`
-	Pass       int        `json:"pass,omitempty"`
-	PassMax    int        `json:"passMax,omitempty"`
 	Progress   Counts     `json:"progress"`
 }
 
@@ -78,8 +76,7 @@ type Decision struct {
 	// free places by its own rules.
 	Exact bool `json:"exact,omitempty"`
 	// iteration
-	Action   string    `json:"action,omitempty"`
-	Redirect *Redirect `json:"redirect,omitempty"`
+	Action string `json:"action,omitempty"`
 	// findings
 	Accepted []string `json:"accepted,omitempty"`
 	Rejected []string `json:"rejected,omitempty"`
@@ -101,13 +98,6 @@ type SliceEdit struct {
 // NewHypothesis is a hypothesis a person adds.
 type NewHypothesis struct {
 	SliceID     string `json:"sliceId"`
-	AttackFocus string `json:"attackFocus"`
-	Reason      string `json:"reason"`
-}
-
-// Redirect replaces the iterated hypothesis with a new one.
-type Redirect struct {
-	SliceID     string `json:"sliceId,omitempty"`
 	AttackFocus string `json:"attackFocus"`
 	Reason      string `json:"reason"`
 }
@@ -274,19 +264,6 @@ func buildView(st *State, kind string) View {
 			it.Suggestion = suggestions[h.Key]
 			v.Items = append(v.Items, it)
 		}
-	case CheckpointIteration:
-		it := st.Iteration
-		h := st.hypothesis(it.Hypothesis)
-		v.Hypothesis, v.Pass, v.PassMax = h.Key, it.Passes+1, PassMax
-		cur := hypothesisItem(*h)
-		cur.Suggestion = &Suggestion{Action: "continue", Rule: "next in line"}
-		v.Items = append(v.Items, cur)
-		for _, k := range it.Known {
-			v.Items = append(v.Items, findingItem(st.finding(k)))
-		}
-		for _, k := range st.Queue {
-			v.Items = append(v.Items, hypothesisItem(*st.hypothesis(k)))
-		}
 	case CheckpointFindings:
 		for _, f := range st.listed() {
 			item := findingItem(f)
@@ -350,11 +327,7 @@ func findingSuggestion(f *Finding) *Suggestion {
 // PassDecision is how an unattended scan answers a checkpoint: it changes nothing and applies no
 // suggestion, so the pipeline's own rules pick hypotheses and end iterations.
 func PassDecision(v View) Decision {
-	d := Decision{Kind: v.Kind}
-	if v.Kind == CheckpointIteration {
-		d.Action = "continue"
-	}
-	return d
+	return Decision{Kind: v.Kind}
 }
 
 // ServiceAnswer is who decided a checkpoint the service answered itself (unattended mode).
@@ -363,7 +336,7 @@ const ServiceAnswer = "service"
 // CheckDecision lists what is wrong with a person's decision for a view; empty means it can be applied.
 func CheckDecision(v View, d Decision) []string { return checkDecision(v, d, true) }
 
-// markKeys lists the marks a decision needs: each item it decides, each added entry and note, a redirect.
+// markKeys lists the marks a decision needs: each item it decides, each added entry and note.
 func markKeys(v View, d Decision) []string {
 	keys := append([]string{}, d.Remove...)
 	for _, c := range d.Change {
@@ -385,9 +358,6 @@ func markKeys(v View, d Decision) []string {
 	}
 	for i := range d.Guidance {
 		keys = append(keys, fmt.Sprintf("guidance:%d", i))
-	}
-	if d.Redirect != nil {
-		keys = append(keys, "redirect")
 	}
 	return keys
 }
@@ -468,18 +438,6 @@ func checkDecision(v View, d Decision, needMarks bool) []string {
 	case CheckpointIteration:
 		switch d.Action {
 		case "continue", "stop", "stop-all":
-		case "redirect":
-			if d.Redirect == nil {
-				errs = append(errs, "redirect needs an attack focus and a reason")
-				break
-			}
-			if d.Redirect.SliceID != "" && !active[d.Redirect.SliceID] {
-				errs = append(errs, "unknown slice "+d.Redirect.SliceID)
-			}
-			focus(d.Redirect.AttackFocus)
-			if strings.TrimSpace(d.Redirect.Reason) == "" {
-				errs = append(errs, "redirect needs a reason")
-			}
 		default:
 			errs = append(errs, "unknown action "+d.Action)
 		}
@@ -664,29 +622,6 @@ func (e *Engine) applyIteration(st *State, d Decision) (Outcome, error) {
 		if err := e.endHypothesis(st, "user-stopped"); err != nil {
 			return Outcome{}, err
 		}
-	case "redirect":
-		from := it.Hypothesis
-		slice := d.Redirect.SliceID
-		if slice == "" {
-			slice = st.hypothesis(from).Slice
-		}
-		h := Hypothesis{
-			Key: e.nextHypothesis(st), Slice: slice, Focus: d.Redirect.AttackFocus, Reason: d.Redirect.Reason,
-			Summary: cutSummary(d.Redirect.Reason), Source: "user", Status: HypPicked, RedirectedFrom: from,
-			Pick: "redirected from " + from + " at an iteration checkpoint",
-		}
-		h.Overlap = hypothesisOverlap(st, h, nil)
-		st.Hypotheses = append(st.Hypotheses, h)
-		if err := e.append("hypothesis", h); err != nil {
-			return Outcome{}, err
-		}
-		if err := e.append("iteration.decision", map[string]any{"hypothesisId": h.Key, "sliceId": h.Slice, "attackFocus": h.Focus, "iterate": true, "reason": h.Pick}); err != nil {
-			return Outcome{}, err
-		}
-		if err := e.endHypothesis(st, "user-redirected"); err != nil {
-			return Outcome{}, err
-		}
-		st.Queue = append([]string{h.Key}, st.Queue...)
 	}
 	return e.nextIteration(st)
 }

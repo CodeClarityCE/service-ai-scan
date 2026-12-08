@@ -81,15 +81,16 @@ func Regenerate(ctx context.Context, appDir, recordsDir, name string) error {
 	if name != "companion" {
 		return fmt.Errorf("unknown fixture record %q", name)
 	}
-	return Write(ctx, appDir, filepath.Join(recordsDir, name), 0)
+	return Write(ctx, appDir, filepath.Join(recordsDir, name), 0, nil)
 }
 
 // errStop ends the scripted scan at its stop checkpoint.
 var errStop = errors.New("stopped at a checkpoint")
 
 // Write scans the fixture app into a record in dir. With stopAt above zero the person stops the
-// scan at that checkpoint instead of answering it, as the runner's stop step does.
-func Write(ctx context.Context, appDir, dir string, stopAt int) error {
+// scan at that checkpoint instead of answering it, as the runner's stop step does. skipped is the
+// engine's Skipped.
+func Write(ctx context.Context, appDir, dir string, stopAt int, skipped func(string, int) (bool, error)) error {
 	tree, err := treeSHA256(appDir)
 	if err != nil {
 		return err
@@ -113,7 +114,7 @@ func Write(ctx context.Context, appDir, dir string, stopAt int) error {
 	log.SetOutput(io.Discard)
 	e := &pipeline.Engine{
 		Endpoint: fake, Tools: Tools{Next: local{&tools.Server{Root: appDir}}},
-		Record: writer{w}, Now: clk.now, Log: log,
+		Record: writer{w}, Now: clk.now, Log: log, Skipped: skipped,
 	}
 	d := &Driver{}
 	n := 0

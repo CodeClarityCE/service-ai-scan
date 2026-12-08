@@ -380,17 +380,34 @@ func pick(st *State, accepted, rejected map[string]bool, exact bool) ([]string, 
 	return chosen, reasons
 }
 
-// nextIteration starts the next queued hypothesis at its checkpoint, or moves to merge.
+// nextIteration starts the next queued hypothesis nobody skipped, or moves to merge.
 func (e *Engine) nextIteration(st *State) (Outcome, error) {
-	if st.StopAll || len(st.Queue) == 0 {
-		st.Queue = nil
-		return next(Step{Kind: StepMerge})
+	for !st.StopAll && len(st.Queue) > 0 {
+		key := st.Queue[0]
+		st.Queue = st.Queue[1:]
+		st.Iteration = &Iteration{Hypothesis: key}
+		skip, err := e.skipped(key, 0)
+		if err != nil {
+			return Outcome{}, err
+		}
+		if !skip {
+			st.hypothesis(key).Status = HypIterating
+			return next(Step{Kind: StepPass, Key: key, Pass: 1})
+		}
+		if err := e.endHypothesis(st, StopSkipped); err != nil {
+			return Outcome{}, err
+		}
 	}
-	key := st.Queue[0]
-	st.Queue = st.Queue[1:]
-	st.Iteration = &Iteration{Hypothesis: key}
-	st.hypothesis(key).Status = HypIterating
-	return e.wait(st, CheckpointIteration)
+	st.Queue = nil
+	return next(Step{Kind: StepMerge})
+}
+
+// skipped reports whether a person skipped the hypothesis, which has run the given passes.
+func (e *Engine) skipped(key string, passes int) (bool, error) {
+	if e.Skipped == nil {
+		return false, nil
+	}
+	return e.Skipped(key, passes)
 }
 
 func (e *Engine) endHypothesis(st *State, reason string) error {
@@ -510,11 +527,17 @@ func findingOverlap(st *State, f *Finding, said []string) []Overlap {
 	return out
 }
 
-// afterPass applies the stop rules, or goes on with the next pass; a person is asked once per hypothesis.
+// afterPass ends the hypothesis when a person skipped it or a stop rule says so, or goes on with its next pass.
 func (e *Engine) afterPass(st *State) (Outcome, error) {
 	it := st.Iteration
+	skip, err := e.skipped(it.Hypothesis, it.Passes)
+	if err != nil {
+		return Outcome{}, err
+	}
 	reason := ""
 	switch {
+	case skip:
+		reason = StopSkipped
 	case it.Passes >= PassMin && it.Accepted:
 		reason = "verifier-accepted"
 	case it.Passes >= PassMin && it.NothingNewRun >= NothingNewPasses:

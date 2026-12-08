@@ -92,9 +92,10 @@ after each step.
    looks like the same issue as a picked one. An answer with `"exact": true` investigates
    only the accepted and added hypotheses; without it the scan fills the free places.
 3. `pass`: each picked hypothesis is probed 6 to 12 times; findings get `F<n>` ids,
-   and a new one is checked by the verifier (`verify`). An iteration checkpoint comes
-   before each hypothesis, not each pass: once it is answered with `continue`, the passes
-   run until the stop rules end them.
+   and a new one is checked by the verifier (`verify`). The queue runs without a
+   question until the stop rules end each hypothesis. A person can skip one through the
+   API (`skipped_on` on its row): the service reads it before a hypothesis starts and
+   after each pass, and ends it as `user-skipped`.
 4. `merge` and `citations`: findings at the same place merge, then each citation is
    checked against the source. The findings checkpoint follows.
 
@@ -114,13 +115,13 @@ model exchange, tool call and answer.
 
 At a checkpoint the scan waits (`waiting_for_user`) with a row in
 `ai_scan_checkpoint`. The API checks and stores the answer (with a `suggested` or `typed`
-mark for each decided item, added entry `add:<i>`, note `guidance:<i>` and `redirect`), then
+mark for each decided item, added entry `add:<i>` and note `guidance:<i>`), then
 queues the scan with the `apply` step next; admission resumes it when its endpoint has room:
 
 ```sh
 curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/checkpoints/$CHECKPOINT/answer" \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"decision":{"kind":"iteration","action":"stop","marks":{"H1":"suggested"}},"decision_ms":4200,"why_count":1}'
+  -d '{"decision":{"kind":"triage","exact":true,"accept":["H1"],"marks":{"H1":"suggested"}},"decision_ms":4200,"why_count":1}'
 ```
 
 ## Unattended mode
@@ -128,8 +129,7 @@ curl -X POST "https://localhost/api/org/$ORG/projects/$PROJECT/ai_scans/$SCAN/ch
 The mode is chosen at start. An unattended scan runs the same steps and stores the same
 checkpoint rows, but the service answers each one itself with the pass decision and
 the scan never waits: no slice edits, no hypothesis accepted or rejected (the pick
-rules choose), `continue` at every iteration checkpoint (the stop rules end each
-hypothesis) and no finding reviewed. No suggestion is applied. The rows have no
+rules choose) and no finding reviewed. No suggestion is applied. The rows have no
 `answeredById`, and the record's answers say `"decidedBy": "service"`.
 
 ## Replay and fixtures

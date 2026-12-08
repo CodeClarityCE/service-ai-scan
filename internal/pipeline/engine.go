@@ -37,6 +37,8 @@ type Engine struct {
 	// BeforeProbe is called before each probe starts. An error wrapping ErrStopped ends the step for a
 	// stop; ErrSkipProbe skips the probe; any other error ends the step at once.
 	BeforeProbe func() error
+	// Skipped reports whether a person skipped a hypothesis that has run the given passes; nil skips none.
+	Skipped func(key string, passes int) (bool, error)
 }
 
 // ErrStopped is wrapped by TurnDone's error when the scan must stop.

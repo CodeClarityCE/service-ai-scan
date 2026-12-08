@@ -18,6 +18,7 @@ type memStore struct {
 	analyses    map[uuid.UUID]*Analysis
 	checkpoints map[uuid.UUID]*Checkpoint
 	waiting     *Checkpoint
+	skipped     map[string]bool
 }
 
 func (m *memStore) Get(_ context.Context, id uuid.UUID) (*Scan, error) {
@@ -223,6 +224,12 @@ func (m *memStore) AnswerItself(_ context.Context, id uuid.UUID, seq int, st *pi
 	s.StepSeq++
 	s.NextStep, s.StepAttempt = &step, 0
 	return step, nil
+}
+
+func (m *memStore) Skipped(_ context.Context, _ uuid.UUID, key string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.skipped[key], nil
 }
 
 func (m *memStore) Checkpoint(_ context.Context, scanID, id uuid.UUID) (*Checkpoint, error) {

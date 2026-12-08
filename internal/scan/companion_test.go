@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestCompanionScanOfTheFixtureApp(t *testing.T) {
 	for _, cp := range cps {
 		kinds = append(kinds, cp.Kind)
 	}
-	want := "recon triage iteration iteration iteration iteration iteration findings"
+	want := "recon triage findings"
 	if strings.Join(kinds, " ") != want {
 		t.Fatalf("checkpoints %v", kinds)
 	}
@@ -99,9 +100,11 @@ func TestCompanionScanOfTheFixtureApp(t *testing.T) {
 		t.Fatalf("a summary still too long after the retry is cut: %q", files.Summary)
 	}
 
-	// Iteration: the pick took the edge slice's best first; the person is asked once per hypothesis.
-	if first := cps[2].View; first.Hypothesis != "H1" || first.Pass != 1 || item(first, "H1").Suggestion.Action != "continue" {
-		t.Fatalf("first iteration checkpoint %+v", first)
+	// Iteration: the pick took the edge slice's best first, and the passes ran without a question.
+	for key, n := range map[string]bool{"H1": true, "H11": false} {
+		if hy := st.Hypotheses[slices.IndexFunc(st.Hypotheses, func(h pipeline.Hypothesis) bool { return h.Key == key })]; (hy.Passes > 0) != n {
+			t.Fatalf("%s ran %d passes", key, hy.Passes)
+		}
 	}
 
 	// Findings: stable ids, a rule merge, and suggestions from the verifier and the citation check.
@@ -185,8 +188,10 @@ func (d *dbHarness) answerLikeTheAPI(t *testing.T, decide func(pipeline.View) pi
 	return true
 }
 
-func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
-	d := newDBHarness(t, func(_ *dbHarness, req model.Request, i int) ([]model.Block, string) { return fixture.Script(req, i) })
+// companionOnPostgres runs the fixture scan to its end on Postgres, answered like the API does.
+func companionOnPostgres(t *testing.T, reply func(*dbHarness, model.Request, int) ([]model.Block, string)) *dbHarness {
+	t.Helper()
+	d := newDBHarness(t, reply)
 	fx := newFixtureHarness(t)
 	d.runner.DownloadPath, d.runner.Tools = fx.runner.DownloadPath, fixture.Tools{Next: d.runner.Tools}
 	// The fixture checkout sits under the memory harness's scan; point this scan at it.
@@ -205,6 +210,11 @@ func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
 	if sc := d.get(t); sc.Status != StatusFinished {
 		t.Fatalf("scan ended %s (%v)", sc.Status, sc.FailureReason)
 	}
+	return d
+}
+
+func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
+	d := companionOnPostgres(t, func(_ *dbHarness, req model.Request, i int) ([]model.Block, string) { return fixture.Script(req, i) })
 	count := func(q string) int {
 		var n int
 		if err := d.db.DB.NewRaw(q, d.scan).Scan(context.Background(), &n); err != nil {
@@ -215,7 +225,7 @@ func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
 	if n := count(`SELECT count(*) FROM ai_scan_slice WHERE "scanId" = ? AND kept`); n != 5 {
 		t.Fatalf("%d kept slices", n)
 	}
-	if n := count(`SELECT count(*) FROM ai_scan_hypothesis WHERE "scanId" = ? AND status = 'rejected'`); n != 1 {
+	if n := count(`SELECT count(*) FROM ai_scan_hypothesis WHERE "scanId" = ? AND status = 'rejected'`); n != 7 {
 		t.Fatalf("%d rejected hypotheses", n)
 	}
 	var merged string
@@ -236,8 +246,30 @@ func TestCompanionScanOnPostgresKeepsItsRows(t *testing.T) {
 		t.Fatalf("%d checkpoint False positive reviews", n)
 	}
 	checkGolden(t, filepath.Join("..", "..", "testdata", "finding-rows.json"), findingRows(t, d))
-	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 8 {
+	if n := count(`SELECT count(*) FROM ai_scan_checkpoint WHERE "scanId" = ? AND status = 'answered'`); n != 3 {
 		t.Fatalf("%d answered checkpoints", n)
+	}
+}
+
+func TestASkipStoredByTheAPIEndsTheHypothesisAndSurvives(t *testing.T) {
+	d := companionOnPostgres(t, func(d *dbHarness, req model.Request, i int) ([]model.Block, string) {
+		if strings.Contains(req.Messages[0].Content[0].Text, "Attack focus: ") {
+			d.exec(t, `UPDATE ai_scan_hypothesis SET skipped_on = now(), "skippedById" = ? WHERE "scanId" = ? AND key IN ('H1', 'H9') AND skipped_on IS NULL`, answerer, d.scan)
+		}
+		return fixture.Script(req, i)
+	})
+	var rows []struct {
+		Key    string
+		Stop   string
+		Passes int
+	}
+	err := d.db.DB.NewRaw(`SELECT key, detail->>'stop' AS stop, (detail->>'passes')::int AS passes FROM ai_scan_hypothesis
+		WHERE "scanId" = ? AND skipped_on IS NOT NULL ORDER BY key`, d.scan).Scan(context.Background(), &rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(rows); got != "[{H1 user-skipped 1} {H9 user-skipped 0}]" {
+		t.Fatalf("skipped rows %s", got)
 	}
 }
 
@@ -279,24 +311,32 @@ func TestStopMidIterationMergesAndChecksTheFindingsSoFar(t *testing.T) {
 	}
 }
 
-func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
+// countsAtFirstPass drives the fixture scan and returns its counts as its first pass starts.
+func countsAtFirstPass(t *testing.T) (*Scan, PipelineProgress) {
+	t.Helper()
 	h := newFixtureHarness(t)
-	answers, decide := 0, h.decide
-	h.decide = func(v pipeline.View) pipeline.Decision {
-		answers++
-		if answers == 2 {
-			h.decide = nil
+	var at *Scan
+	var first PipelineProgress
+	h.runner.PipelineProgress = func(ctx context.Context, sc *Scan) (PipelineProgress, error) {
+		pp, err := PipelineCounts(ctx, sc)
+		if next := h.store.scans[h.scan].NextStep; at == nil && next != nil && next.Kind == pipeline.StepPass {
+			row := *sc
+			at, first = &row, pp
 		}
-		return decide(v)
+		return pp, err
 	}
 	h.drain(t)
-	// Waiting before the first pass: ten hypotheses picked, none passed yet.
-	pp, err := PipelineCounts(context.Background(), h.store.scans[h.scan])
-	if err != nil {
-		t.Fatal(err)
+	if at == nil {
+		t.Fatal("no pass ran")
 	}
+	return at, first
+}
+
+func TestPipelineCountsFeedTheProgressLine(t *testing.T) {
+	_, pp := countsAtFirstPass(t)
+	// Four hypotheses picked, none passed yet.
 	got := fmt.Sprintf("%d %d %d %d", *pp.HypothesesLeft, *pp.CurrentPass, *pp.MaxPasses, *pp.ProbesLeft)
-	if got != "10 1 12 121" {
+	if got != "4 1 12 49" {
 		t.Fatalf("counts %s", got)
 	}
 }
@@ -340,21 +380,7 @@ func TestProgressFollowsTriageSliceBySlice(t *testing.T) {
 }
 
 func TestProgressNamesTheIteratedHypothesis(t *testing.T) {
-	h := newFixtureHarness(t)
-	answers, decide := 0, h.decide
-	h.decide = func(v pipeline.View) pipeline.Decision {
-		answers++
-		if answers == 2 {
-			h.decide = nil
-		}
-		return decide(v)
-	}
-	h.drain(t)
-	sc := h.store.scans[h.scan]
-	pp, err := PipelineCounts(context.Background(), sc)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sc, pp := countsAtFirstPass(t)
 	if pp.Hypothesis == nil || pp.Hypothesis.Key == "" || pp.Hypothesis.Summary == "" {
 		t.Fatalf("hypothesis %+v", pp.Hypothesis)
 	}

@@ -23,7 +23,7 @@ func TestUnattendedScanOfTheFixtureAppAnswersItsOwnCheckpoints(t *testing.T) {
 		t.Fatalf("scan ended %s (%v)", sc.Status, sc.FailureReason)
 	}
 	cps := h.checkpoints()
-	if len(cps) < 4 || cps[0].Kind != "recon" || cps[1].Kind != "triage" || cps[len(cps)-1].Kind != "findings" {
+	if len(cps) != 3 || cps[0].Kind != "recon" || cps[1].Kind != "triage" || cps[len(cps)-1].Kind != "findings" {
 		t.Fatalf("%d checkpoints", len(cps))
 	}
 	for _, cp := range cps {
@@ -32,9 +32,6 @@ func TestUnattendedScanOfTheFixtureAppAnswersItsOwnCheckpoints(t *testing.T) {
 		}
 		d, _ := json.Marshal(cp.Decision)
 		want := `{"kind":"` + cp.Kind + `"}`
-		if cp.Kind == "iteration" {
-			want = `{"kind":"iteration","action":"continue"}`
-		}
 		if string(d) != want {
 			t.Fatalf("checkpoint %d got %s, want the pass decision %s", cp.Seq, d, want)
 		}
@@ -100,7 +97,7 @@ func TestUnattendedScanOnPostgresStoresAnsweredCheckpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if waiting != 0 || answered < 4 || byPerson != 0 {
+	if waiting != 0 || answered != 3 || byPerson != 0 {
 		t.Fatalf("checkpoints: %d waiting, %d answered, %d by a person", waiting, answered, byPerson)
 	}
 }

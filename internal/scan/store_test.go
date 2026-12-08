@@ -28,6 +28,8 @@ var schema = []string{
 	`CREATE TABLE "ai_scan_finding" ("id" uuid NOT NULL DEFAULT uuid_generate_v4(), "key" character varying(20) NOT NULL, "summary" character varying(120), "cwe" character varying(20), "severity" character varying(10), "confidence" character varying(10), "file" character varying(1000), "line" integer, "verdict" character varying(20), "detail" jsonb, "created_on" TIMESTAMP WITH TIME ZONE NOT NULL, "scanId" uuid NOT NULL, "hypothesisId" uuid, "mergedIntoId" uuid, UNIQUE ("scanId", "key"), PRIMARY KEY ("id"))`,
 	`ALTER TABLE "ai_scan" ADD "pipeline" jsonb`,
 	`ALTER TABLE "ai_scan_hypothesis" ADD "detail" jsonb`,
+	// Skipping a hypothesis (see api AddAiScanHypothesisSkip).
+	`ALTER TABLE "ai_scan_hypothesis" ADD "skipped_on" TIMESTAMP WITH TIME ZONE, ADD "skippedById" uuid`,
 	`ALTER TABLE "ai_scan_checkpoint" ADD "decision_ms" integer, ADD "why_count" integer`,
 	// The audit log the API reads (see api CreateCodeclarityBetaBaseline and AddOrganizationTokens).
 	`ALTER TABLE project ADD "name" varchar`,

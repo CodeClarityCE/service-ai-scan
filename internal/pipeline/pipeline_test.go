@@ -170,7 +170,7 @@ func TestATooLongVerdictSummaryIsCutToTwentyFiveWordsAfterTheRetry(t *testing.T)
 	}
 }
 
-func TestAHypothesisRunsItsPassesWithoutAskingAgain(t *testing.T) {
+func TestTheQueueRunsWithoutAsking(t *testing.T) {
 	st := &State{
 		Slices:     []Slice{{Key: "S1", Kept: true}},
 		Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1"}, {Key: "H2", Slice: "S1"}},
@@ -184,7 +184,7 @@ func TestAHypothesisRunsItsPassesWithoutAskingAgain(t *testing.T) {
 	}
 	st.Iteration.Passes = PassMax
 	out, err = e.afterPass(st)
-	if err != nil || out.Wait == nil || out.Wait.Hypothesis != "H2" {
+	if err != nil || out.Wait != nil || out.Next == nil || *out.Next != (Step{Kind: StepPass, Key: "H2", Pass: 1}) {
 		t.Fatalf("after the last pass: %+v, %v", out, err)
 	}
 }
@@ -221,18 +221,33 @@ func TestADecisionNeedsAMarkForEachDecidedItem(t *testing.T) {
 	}
 }
 
-func TestAnIterationDecisionMarksItsHypothesisAndRedirect(t *testing.T) {
-	v := View{Kind: CheckpointIteration, Catalog: Catalog, Hypothesis: "H4", Slices: []SliceRef{{ID: "S1"}},
-		Items: []Item{{ID: "H4", Type: "hypothesis"}}}
-	d := Decision{Kind: CheckpointIteration, Action: "redirect", Redirect: &Redirect{AttackFocus: Catalog[0], Reason: "why"},
-		Marks: map[string]string{"X": "typed"}}
-	if errs := CheckDecision(v, d); strings.Join(errs, "; ") != "missing mark for H4; missing mark for redirect" {
-		t.Fatalf("errors %v", errs)
+func TestAnIterationAnswerAnOlderVersionAskedForStillApplies(t *testing.T) {
+	v := View{Kind: CheckpointIteration, Hypothesis: "H1", Items: []Item{{ID: "H1", Type: "hypothesis"}}}
+	for action, want := range map[string]Step{
+		"continue": {Kind: StepPass, Key: "H1", Pass: 1},
+		"stop":     {Kind: StepPass, Key: "H2", Pass: 1},
+		"stop-all": {Kind: StepMerge},
+	} {
+		d := Decision{Kind: CheckpointIteration, Action: action, Marks: map[string]string{"H1": "typed"}}
+		if errs := CheckDecision(v, d); len(errs) > 0 {
+			t.Fatalf("%s refused: %v", action, errs)
+		}
+		st := &State{
+			Slices:     []Slice{{Key: "S1", Kept: true}},
+			Hypotheses: []Hypothesis{{Key: "H1", Slice: "S1"}, {Key: "H2", Slice: "S1"}},
+			Queue:      []string{"H2"},
+			Iteration:  &Iteration{Hypothesis: "H1"},
+		}
+		e, _ := newEngine(nil, "")
+		out, err := e.applyIteration(st, d)
+		if err != nil || out.Next == nil || *out.Next != want {
+			t.Fatalf("%s: %+v, %v", action, out, err)
+		}
 	}
 }
 
 func TestTheServicesOwnAnswerNeedsNoMarks(t *testing.T) {
-	v := View{Kind: CheckpointIteration, Hypothesis: "H4", Items: []Item{{ID: "H4", Type: "hypothesis"}}}
+	v := View{Kind: CheckpointTriage, Items: []Item{{ID: "H4", Type: "hypothesis"}}}
 	if errs := checkDecision(v, PassDecision(v), false); len(errs) > 0 {
 		t.Fatalf("the pass decision was refused: %v", errs)
 	}

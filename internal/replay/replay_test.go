@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -173,8 +174,8 @@ func TestReplayRefusesAnAbandonedAttemptWithNoStart(t *testing.T) {
 
 func TestReplayReproducesAScanStoppedAtACheckpoint(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "record")
-	// Stopped at the first iteration checkpoint, so the wrap-up ends a hypothesis and merges.
-	if err := fixture.Write(context.Background(), "../../testdata/fixture-app", dir, 3); err != nil {
+	// Stopped at the findings checkpoint.
+	if err := fixture.Write(context.Background(), "../../testdata/fixture-app", dir, 3, nil); err != nil {
 		t.Fatal(err)
 	}
 	rep, err := Run(context.Background(), dir, false)
@@ -183,6 +184,22 @@ func TestReplayReproducesAScanStoppedAtACheckpoint(t *testing.T) {
 	}
 	if rep.Checkpoints != 2 || rep.Exchanges == 0 {
 		t.Fatalf("report %+v", rep)
+	}
+}
+
+func TestReplayReproducesSkippedHypotheses(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "record")
+	// H1 is skipped during its second pass, H9 while it is queued.
+	skipped := func(key string, passes int) (bool, error) { return (key == "H1" && passes >= 2) || key == "H9", nil }
+	if err := fixture.Write(context.Background(), "../../testdata/fixture-app", dir, 0, skipped); err != nil {
+		t.Fatal(err)
+	}
+	events, err := os.ReadFile(filepath.Join(dir, "events.jsonl")) //nolint:gosec // a record the test wrote
+	if err != nil || strings.Count(string(events), `"reason":"user-skipped"`) != 2 {
+		t.Fatalf("the record does not hold two skips: %v", err)
+	}
+	if _, err := Run(context.Background(), dir, false); err != nil {
+		t.Fatalf("replay of a scan with skips: %v", err)
 	}
 }
 

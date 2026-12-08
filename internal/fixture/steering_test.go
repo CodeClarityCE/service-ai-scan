@@ -46,7 +46,7 @@ func (m *memoryRecord) of(t string) []map[string]any {
 }
 
 // steer drives the fixture scan, letting decide steer a checkpoint before the scripted person answers.
-func steer(t *testing.T, decide func(v pipeline.View, d *pipeline.Decision)) (*memoryRecord, []pipeline.View, *model.Fake) {
+func steer(t *testing.T, decide func(v pipeline.View, d *pipeline.Decision), skipped func(string, int) (bool, error)) (*memoryRecord, []pipeline.View, *model.Fake) {
 	t.Helper()
 	log := logrus.New()
 	log.SetOutput(io.Discard)
@@ -54,7 +54,7 @@ func steer(t *testing.T, decide func(v pipeline.View, d *pipeline.Decision)) (*m
 	fake := &model.Fake{Replies: Script}
 	e := &pipeline.Engine{
 		Endpoint: fake, Tools: Tools{Next: local{&tools.Server{Root: "../../testdata/fixture-app"}}},
-		Record: rec, Now: time.Now, Log: log,
+		Record: rec, Now: time.Now, Log: log, Skipped: skipped,
 	}
 	driver := &Driver{}
 	var views []pipeline.View
@@ -86,14 +86,14 @@ func note(kind, id, text string) pipeline.GuidanceInput {
 	return g
 }
 
-func TestAnAddedHypothesisIsIteratedAndShownInLaterCheckpointsWithItsID(t *testing.T) {
-	rec, views, _ := steer(t, func(v pipeline.View, d *pipeline.Decision) {
+func TestAnAddedHypothesisIsIterated(t *testing.T) {
+	rec, _, _ := steer(t, func(v pipeline.View, d *pipeline.Decision) {
 		if v.Kind == pipeline.CheckpointTriage {
 			add := []pipeline.NewHypothesis{{SliceID: sliceTitled(v, usersTitle), AttackFocus: "xss", Reason: "The search page echoes the name back"}}
 			d.Add, _ = json.Marshal(add)
 			d.Marks["add:0"] = "typed"
 		}
-	})
+	}, nil)
 	var added string
 	for _, h := range rec.of("hypothesis") {
 		if h["source"] == "user" {
@@ -102,15 +102,6 @@ func TestAnAddedHypothesisIsIteratedAndShownInLaterCheckpointsWithItsID(t *testi
 	}
 	if added == "" {
 		t.Fatal("no hypothesis from the person was recorded")
-	}
-	shown := false
-	for _, v := range views {
-		if v.Kind == pipeline.CheckpointIteration && v.Hypothesis == added && v.Items[0].ID == added && v.Items[0].Focus == "xss" {
-			shown = true
-		}
-	}
-	if !shown {
-		t.Fatalf("no iteration checkpoint on %s", added)
 	}
 	iterated := false
 	for _, p := range rec.of("probe.started") {
@@ -123,48 +114,34 @@ func TestAnAddedHypothesisIsIteratedAndShownInLaterCheckpointsWithItsID(t *testi
 	}
 }
 
-func TestARedirectReplacesTheHypothesisAndTheNextPassUsesTheNewFocus(t *testing.T) {
-	var from string
-	rec, views, fake := steer(t, func(v pipeline.View, d *pipeline.Decision) {
-		if v.Kind == pipeline.CheckpointIteration && from == "" {
-			from = v.Hypothesis
-			d.Action, d.Marks[v.Hypothesis] = "redirect", "typed"
-			d.Redirect = &pipeline.Redirect{AttackFocus: "ssrf", Reason: "The admin router fetches a URL from the body"}
-			d.Marks["redirect"] = "typed"
+func TestASkippedHypothesisEndsAfterItsPassOrNeverStarts(t *testing.T) {
+	var running, queued string
+	rec, views, _ := steer(t, func(pipeline.View, *pipeline.Decision) {}, func(key string, passes int) (bool, error) {
+		switch {
+		case running == "" && passes == 2:
+			running = key
+		case running != "" && queued == "" && key != running && passes == 0:
+			queued = key
 		}
+		return (key == running && passes >= 2) || key == queued, nil
 	})
-	var to string
-	for _, h := range rec.of("hypothesis") {
-		if h["redirectedFrom"] == from {
-			to, _ = h["key"].(string)
-		}
-	}
-	if to == "" {
-		t.Fatalf("no hypothesis replaced %s", from)
-	}
-	stopped := slices.ContainsFunc(rec.of("iteration.stopped"), func(s map[string]any) bool {
-		return s["hypothesisId"] == from && s["reason"] == "user-redirected"
-	})
-	if !stopped {
-		t.Fatalf("%s was not ended as redirected", from)
-	}
-	if views[3].Kind != pipeline.CheckpointIteration || views[3].Hypothesis != to {
-		t.Fatalf("the checkpoint after the redirect is %s on %s", views[3].Kind, views[3].Hypothesis)
-	}
-	var pass map[string]any
+	passes := map[any]int{}
 	for _, p := range rec.of("probe.started") {
-		if p["kind"] == pipeline.StepPass && pass == nil {
-			pass = p
+		if p["kind"] == pipeline.StepPass {
+			passes[p["hypothesisId"]]++
 		}
 	}
-	if pass["hypothesisId"] != to || pass["attackFocus"] != "ssrf" {
-		t.Fatalf("the first pass ran on %v with %v", pass["hypothesisId"], pass["attackFocus"])
+	if running == "" || queued == "" || passes[running] != 2 || passes[queued] != 0 {
+		t.Fatalf("running %q and queued %q got passes %v", running, queued, passes)
 	}
-	prompted := slices.ContainsFunc(fake.Requests(), func(r model.Request) bool {
-		return strings.Contains(firstText(r), "Attack focus: ssrf")
-	})
-	if !prompted {
-		t.Fatal("no pass prompt names the new focus")
+	for _, s := range rec.of("iteration.stopped") {
+		id := s["hypothesisId"]
+		if skipped := id == running || id == queued; skipped != (s["reason"] == pipeline.StopSkipped) {
+			t.Fatalf("%v ended as %v", id, s["reason"])
+		}
+	}
+	if len(passes) < 2 || views[len(views)-1].Kind != pipeline.CheckpointFindings {
+		t.Fatalf("the rest did not run through to the findings: %v", passes)
 	}
 }
 
@@ -172,12 +149,12 @@ func TestAGuidanceNoteReachesTheProbesOnItsTargetAsTheRecordShows(t *testing.T) 
 	const text = "The name parameter is also logged unescaped"
 	var target string
 	rec, _, fake := steer(t, func(v pipeline.View, d *pipeline.Decision) {
-		if v.Kind == pipeline.CheckpointIteration && target == "" {
-			target = v.Hypothesis
+		if v.Kind == pipeline.CheckpointTriage {
+			target = "H1"
 			d.Guidance = []pipeline.GuidanceInput{note("hypothesis", target, text)}
 			d.Marks["guidance:0"] = "typed"
 		}
-	})
+	}, nil)
 	notes := rec.of("guidance")
 	if len(notes) != 1 || notes[0]["targetId"] != target {
 		t.Fatalf("guidance recorded %v", notes)

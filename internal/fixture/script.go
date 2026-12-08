@@ -262,10 +262,8 @@ func (t Tools) Call(ctx context.Context, tool string, input json.RawMessage) too
 }
 
 // Driver is the scripted person at the checkpoints: it accepts the suggestions, adds the
-// suggested slice, iterates the first four hypotheses, then stops iteration.
-type Driver struct {
-	iterated []string
-}
+// suggested slice and rejects the hypotheses the model gave little chance.
+type Driver struct{}
 
 // Decide answers one checkpoint.
 func (d *Driver) Decide(v pipeline.View) pipeline.Decision {
@@ -288,17 +286,13 @@ func (d *Driver) Decide(v pipeline.View) pipeline.Decision {
 	case pipeline.CheckpointTriage:
 		for _, it := range v.Items {
 			dec.Marks[it.ID] = "suggested"
-			if it.Suggestion != nil && it.Suggestion.Action == "reject" {
+			reject := it.Suggestion != nil && it.Suggestion.Action == "reject"
+			if it.Confidence == "low" && !reject {
+				reject, dec.Marks[it.ID] = true, "typed"
+			}
+			if reject {
 				dec.Reject = append(dec.Reject, it.ID)
 			}
-		}
-	case pipeline.CheckpointIteration:
-		switch {
-		case len(d.iterated) >= 4:
-			dec.Action, dec.Marks[v.Hypothesis] = "stop-all", "typed"
-		default:
-			d.iterated = append(d.iterated, v.Hypothesis)
-			dec.Action, dec.Marks[v.Hypothesis] = v.Items[0].Suggestion.Action, "suggested"
 		}
 	case pipeline.CheckpointFindings:
 		for _, it := range v.Items {

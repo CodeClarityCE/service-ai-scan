@@ -94,8 +94,10 @@ type feed struct {
 	exchanges []exchangeEvent
 	toolCalls []toolEvent
 	answers   []answerEvent
-	report    *Report
-	allow     bool
+	// skips holds the passes each skipped hypothesis had run when it ended.
+	skips  map[string]int
+	report *Report
+	allow  bool
 }
 
 // Send feeds back the next recorded exchange after checking the request against it.
@@ -171,7 +173,7 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	if stopped {
 		events = events[:len(events)-1]
 	}
-	f := &feed{report: &rep, allow: allowDrift}
+	f := &feed{report: &rep, allow: allowDrift, skips: map[string]int{}}
 	for _, e := range events {
 		if why, ok := unsupported[e.Type]; ok {
 			return rep, fmt.Errorf("replay takes finished records only: %s", why)
@@ -190,6 +192,16 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 			var x answerEvent
 			err = json.Unmarshal(e.Data, &x)
 			f.answers = append(f.answers, x)
+		case "iteration.stopped":
+			var x struct {
+				HypothesisID string `json:"hypothesisId"`
+				Reason       string `json:"reason"`
+				Passes       int    `json:"passes"`
+			}
+			err = json.Unmarshal(e.Data, &x)
+			if x.Reason == pipeline.StopSkipped {
+				f.skips[x.HypothesisID] = x.Passes
+			}
 		case "probe.finished":
 			var x struct {
 				Outcome string `json:"outcome"`
@@ -207,7 +219,11 @@ func Run(ctx context.Context, dir string, allowDrift bool) (Report, error) {
 	out := &collector{}
 	log := logrus.New()
 	log.SetOutput(io.Discard)
-	e := &pipeline.Engine{Endpoint: f, Tools: f, Record: out, Log: log, Now: func() time.Time { return time.Time{} }}
+	e := &pipeline.Engine{Endpoint: f, Tools: f, Record: out, Log: log, Now: func() time.Time { return time.Time{} },
+		Skipped: func(key string, passes int) (bool, error) {
+			at, ok := f.skips[key]
+			return ok && at == passes, nil
+		}}
 	decide := func(pipeline.View) (pipeline.Answer, error) {
 		if rep.Checkpoints >= len(f.answers) && stopped {
 			return pipeline.Answer{}, errStopPoint

@@ -24,8 +24,9 @@ type Step struct {
 
 // Checkpoint kinds.
 const (
-	CheckpointRecon     = "recon"
-	CheckpointTriage    = "triage"
+	CheckpointRecon  = "recon"
+	CheckpointTriage = "triage"
+	// CheckpointIteration is no longer asked; a scan an older version left waiting at one is still answered.
 	CheckpointIteration = "iteration"
 	CheckpointFindings  = "findings"
 )
@@ -113,7 +114,6 @@ type Hypothesis struct {
 	Pick            string    `json:"pick,omitempty"`
 	Passes          int       `json:"passes"`
 	Stop            string    `json:"stop,omitempty"`
-	RedirectedFrom  string    `json:"redirectedFrom,omitempty"`
 }
 
 // Hypothesis statuses.
@@ -125,6 +125,9 @@ const (
 	HypIterating = "iterating"
 	HypStopped   = "stopped"
 )
+
+// StopSkipped is why a hypothesis ended when a person skipped it.
+const StopSkipped = "user-skipped"
 
 // Overlap is "= H4" when a rule matched and "~ H4" when the model said so.
 type Overlap struct {

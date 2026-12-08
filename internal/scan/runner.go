@@ -278,6 +278,7 @@ func (r *Runner) engine(ctx context.Context, sc *Scan, log logrus.FieldLogger) (
 	return &pipeline.Engine{
 		Endpoint: endpoint, Tools: r.Tools, Record: recorder{w}, Now: r.Now, Log: log,
 		BeforeProbe: func() error { return r.beforeProbe(ctx) },
+		Skipped:     func(key string, _ int) (bool, error) { return r.Store.Skipped(ctx, sc.ID, key) },
 		TurnDone: func(u model.Usage) error {
 			err := r.turnDone(ctx, u)
 			if errors.Is(err, errStopRequested) {
