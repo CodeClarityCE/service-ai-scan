@@ -97,7 +97,8 @@ after each step.
    API (`skipped_on` on its row): the service reads it before a hypothesis starts and
    after each pass, and ends it as `user-skipped`.
 4. `merge` and `citations`: findings at the same place merge, then each citation is
-   checked against the source. The findings checkpoint follows.
+   checked against the source. A quote found within 10 lines of its cited lines gets the
+   right line numbers; any other mismatch is flagged. The findings checkpoint follows.
 
 Each finding row's `verdict` is `accepted`, `refuted` or null (no verdict), and its
 `detail` holds the explanation, source to sink, citations, verifier and overlaps in the

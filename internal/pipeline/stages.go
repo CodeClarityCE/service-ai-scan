@@ -738,12 +738,12 @@ func (e *Engine) citations(ctx context.Context, st *State) (Outcome, error) {
 
 // checkCitations checks each listed finding's citations against the source through read_file.
 func (e *Engine) checkCitations(ctx context.Context, st *State) error {
-	squash := func(s string) string { return strings.Join(strings.Fields(s), " ") }
 	for _, f := range st.listed() {
 		if f.Checked {
 			continue
 		}
 		f.CitationFlags = []CitationFlag{}
+		corrected := map[string]string{}
 		for i, c := range f.Citations {
 			flag := func(kind, detail string) {
 				f.CitationFlags = append(f.CitationFlags, CitationFlag{Citation: i, Flag: kind, Detail: detail})
@@ -768,11 +768,17 @@ func (e *Engine) checkCitations(ctx context.Context, st *State) error {
 					continue
 				}
 			}
-			var body []string
-			for _, l := range parts[1:] {
-				body = append(body, lineNumber.ReplaceAllString(l, ""))
+			if _, _, ok := quoteLines(resp.Content, c.Quote); ok {
+				continue
 			}
-			if !strings.Contains(squash(strings.Join(body, "\n")), squash(c.Quote)) {
+			near, err := e.correctLines(ctx, &f.Citations[i])
+			if err != nil {
+				return err
+			}
+			if near {
+				now := f.Citations[i]
+				corrected[strconv.Itoa(i)] = fmt.Sprintf("%d-%d to %d-%d", c.StartLine, c.EndLine, now.StartLine, now.EndLine)
+			} else {
 				flag("quote-mismatch", fmt.Sprintf("the quote is not in %s:%d-%d", c.File, c.StartLine, min(c.EndLine, total)))
 			}
 		}
@@ -780,11 +786,51 @@ func (e *Engine) checkCitations(ctx context.Context, st *State) error {
 		if f.Verdict == nil {
 			f.Verdict = &Verdict{Summary: "Not verified: the scan stopped before its verifier probe.", Reason: "not verified: the scan stopped"}
 		}
-		if err := e.append("citation.check", map[string]any{"findingId": f.Key, "citations": len(f.Citations), "flags": f.CitationFlags}); err != nil {
+		if err := e.append("citation.check", map[string]any{"findingId": f.Key, "citations": len(f.Citations), "flags": f.CitationFlags, "corrected": corrected}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// correctLines looks for a citation's quote just around its lines and, when it is there, sets the
+// lines it really covers.
+func (e *Engine) correctLines(ctx context.Context, c *Citation) (bool, error) {
+	start := max(1, c.StartLine-CitationMargin)
+	end := max(c.StartLine, c.EndLine) + strings.Count(c.Quote, "\n") + CitationMargin
+	in, _ := json.Marshal(map[string]any{"path": c.File, "startLine": start, "endLine": end})
+	resp, err := e.callTool(ctx, "", 0, "", tools.ReadFile, in)
+	if err != nil || resp.Outcome != tools.OutcomeOK {
+		return false, err
+	}
+	first, last, ok := quoteLines(resp.Content, c.Quote)
+	if ok {
+		c.StartLine, c.EndLine = start+first, start+last
+	}
+	return ok, nil
+}
+
+// quoteLines finds a quote in a read_file answer, ignoring spacing: the first and last line it
+// covers, counted from 0 at the answer's first line.
+func quoteLines(content, quote string) (first, last int, ok bool) {
+	squash := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	want := squash(quote)
+	lines := strings.Split(content, "\n")[1:]
+	for i := range lines {
+		lines[i] = lineNumber.ReplaceAllString(lines[i], "")
+	}
+	has := func(from, to int) bool { return strings.Contains(squash(strings.Join(lines[from:to], "\n")), want) }
+	if !has(0, len(lines)) {
+		return 0, 0, false
+	}
+	end := 1
+	for end < len(lines) && !has(0, end) {
+		end++
+	}
+	for first+1 < end && has(first+1, end) {
+		first++
+	}
+	return first, end - 1, true
 }
 
 // finish writes the scan's end to the record.

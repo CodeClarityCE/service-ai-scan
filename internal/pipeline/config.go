@@ -14,6 +14,7 @@ const (
 	SummaryMaxChars     = 120
 	VerdictSummaryWords = 25
 	SamePlaceLines      = 10
+	CitationMargin      = 10
 	MalformedRetries    = 1
 	HighLikelihood      = 0.7
 	MediumLikelihood    = 0.4
@@ -49,6 +50,7 @@ func Configuration() map[string]any {
 		},
 		"limits":             map[string]any{"summaryMaxChars": SummaryMaxChars, "verdictSummaryMaxWords": VerdictSummaryWords},
 		"samePlaceLines":     SamePlaceLines,
+		"citationMargin":     CitationMargin,
 		"attackFocusCatalog": Catalog,
 	}
 }
