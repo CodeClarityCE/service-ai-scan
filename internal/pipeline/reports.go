@@ -3,6 +3,7 @@ package pipeline
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -69,6 +70,20 @@ func cutSummary(s string) string {
 	}
 	r := []rune(s)
 	return string(r[:SummaryMaxChars-3]) + "..."
+}
+
+// localPath reports whether a reported file is a relative path inside the repository,
+// so it cannot make links or reads point elsewhere.
+func localPath(file string) bool {
+	return filepath.IsLocal(file) && !strings.ContainsAny(file, "\\`\n")
+}
+
+func checkLocations(locs []Location, at string, errs *[]string) {
+	for i, l := range locs {
+		if !localPath(l.File) {
+			*errs = append(*errs, fmt.Sprintf("%s[%d].file must be a path inside the repository", at, i))
+		}
+	}
 }
 
 func checkObservations(raw []rawObservation, errs *[]string) []Observation {
@@ -286,8 +301,8 @@ func passReport() report {
 			var p parsed
 			for i, f := range r.Findings {
 				at := fmt.Sprintf("findings[%d]", i)
-				if f.File == "" {
-					p.errors = append(p.errors, at+".file")
+				if !localPath(f.File) {
+					p.errors = append(p.errors, at+".file must be a path inside the repository")
 				}
 				if f.StartLine < 1 || f.EndLine < f.StartLine {
 					p.errors = append(p.errors, at+" line range")
@@ -304,6 +319,7 @@ func passReport() report {
 				if len(f.SourceToSink) == 0 {
 					p.errors = append(p.errors, at+".sourceToSink")
 				}
+				checkLocations(f.SourceToSink, at+".sourceToSink", &p.errors)
 				if strings.TrimSpace(f.Explanation) == "" {
 					p.errors = append(p.errors, at+".explanation")
 				}
@@ -317,7 +333,7 @@ func passReport() report {
 					p.errors = append(p.errors, at+".citations")
 				}
 				for j, c := range f.Citations {
-					if c.File == "" || c.StartLine < 1 || c.EndLine < 1 || c.Quote == "" {
+					if !localPath(c.File) || c.StartLine < 1 || c.EndLine < 1 || c.Quote == "" {
 						p.errors = append(p.errors, fmt.Sprintf("%s.citations[%d]", at, j))
 					}
 				}
@@ -387,6 +403,7 @@ func verifierReport() report {
 			if r.Verdict == "confirmed" && len(r.SourceToSink) == 0 {
 				p.errors = append(p.errors, "sourceToSink is empty for a confirmation")
 			}
+			checkLocations(r.SourceToSink, "sourceToSink", &p.errors)
 			switch n := len(strings.Fields(r.Summary)); {
 			case n == 0:
 				p.summaryErrors = append(p.summaryErrors, "summary is missing")
