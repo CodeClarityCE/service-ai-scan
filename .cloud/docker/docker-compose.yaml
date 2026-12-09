@@ -1,0 +1,58 @@
+# One replica pair: the worker, and its tools container with no network and a read-only view of the source.
+services:
+  service-ai-scan-1:
+    build:
+      context: ../../backend
+      dockerfile: services/ai-scan/.cloud/docker/Dockerfile
+      target: plugin-dev
+      args:
+        - PLUGINNAME=ai-scan
+        - KIND=services
+    image: codeclarityce/service-ai-scan-dev:latest
+    restart: always
+    volumes:
+      - ../../backend:/codeclarity
+      - ../../private:/private:ro
+      - ai-scan-records:/records
+      - ai-scan-scratch-1:/scratch
+      - ai-scan-socket-1:/run/ai-scan-tools
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      db:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+      ai-scan-tools-1:
+        condition: service_started
+    env_file:
+      - ../../.cloud/env/.env.dev
+      - ../../.cloud/env/.env.dev.secrets-key
+    environment:
+      - AI_SCAN_REPLICAS=1
+
+  ai-scan-tools-1:
+    image: codeclarityce/service-ai-scan-dev:latest
+    restart: always
+    command: ["service-ai-scan", "tools-server"]
+    user: "1000:1000"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ai-scan-scratch-1:/scratch:ro
+      - ai-scan-socket-1:/run/ai-scan-tools
+      - type: tmpfs
+        target: /tmp
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+          pids: 256
+
+volumes:
+  ai-scan-records:
+  ai-scan-scratch-1:
+  ai-scan-socket-1:

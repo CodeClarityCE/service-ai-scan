@@ -1,0 +1,50 @@
+# Edge rules for AI scan recon (#500): listeners and route registrations in JS and TS.
+# Pinned with the image; the rule-set sha256 goes in every scan record header.
+rules:
+  - id: codeclarity-edge-listener-http
+    languages: [javascript, typescript]
+    severity: INFO
+    message: network listener
+    pattern-either:
+      - pattern: $APP.listen(...)
+      - pattern: http.createServer(...)
+      - pattern: https.createServer(...)
+      - pattern: http2.createServer(...)
+      - pattern: http2.createSecureServer(...)
+      - pattern: createServer(...)
+  - id: codeclarity-edge-listener-websocket
+    languages: [javascript, typescript]
+    severity: INFO
+    message: websocket listener
+    pattern-either:
+      - pattern: new WebSocketServer(...)
+      - pattern: new WebSocket.Server(...)
+      - pattern: new Server(...)
+  - id: codeclarity-edge-registration-route
+    languages: [javascript, typescript]
+    severity: INFO
+    message: route registration
+    patterns:
+      - pattern-either:
+          - pattern: $R.get($PATH, ...)
+          - pattern: $R.post($PATH, ...)
+          - pattern: $R.put($PATH, ...)
+          - pattern: $R.patch($PATH, ...)
+          - pattern: $R.delete($PATH, ...)
+          - pattern: $R.all($PATH, ...)
+          - pattern: $R.route($PATH, ...)
+      - metavariable-regex:
+          metavariable: $PATH
+          regex: ^["'`]/
+  - id: codeclarity-edge-registration-websocket
+    languages: [javascript, typescript]
+    severity: INFO
+    message: websocket message handler
+    pattern: $WS.on("message", ...)
+  - id: codeclarity-edge-registration-mcp-tool
+    languages: [javascript, typescript]
+    severity: INFO
+    message: MCP tool registration
+    pattern-either:
+      - pattern: $S.tool(...)
+      - pattern: $S.registerTool(...)
