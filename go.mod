@@ -1,6 +1,6 @@
 module github.com/CodeClarityCE/service-ai-scan
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/CodeClarityCE/utility-amqp-helper v0.0.25-alpha
