@@ -44,7 +44,7 @@ RUN set -eu; \
     /opt/ai-scan/bin/rg --version >/dev/null
 
 # BUILD IMAGE
-FROM golang:1.27.4-alpine@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf AS plugin-build
+FROM golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS plugin-build
 ARG KIND
 ARG PLUGINNAME
 ARG DIRNAME=
@@ -66,7 +66,7 @@ RUN apk add git
 RUN CGO_ENABLED=0 go build -o service-ai-scan .
 
 # DEV IMAGE: the worker hot-reloads with air; the tools container runs the binary built here.
-FROM golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS plugin-dev
+FROM golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS plugin-dev
 ARG KIND
 ARG PLUGINNAME
 ARG USERNAME
