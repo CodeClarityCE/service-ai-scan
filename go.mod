@@ -3,8 +3,8 @@ module github.com/CodeClarityCE/service-ai-scan
 go 1.27.5
 
 require (
-	github.com/CodeClarityCE/utility-amqp-helper v0.0.25-alpha
-	github.com/CodeClarityCE/utility-boilerplates v0.0.21-alpha
+	github.com/CodeClarityCE/utility-amqp-helper v0.0.26-alpha
+	github.com/CodeClarityCE/utility-boilerplates v0.0.22-alpha
 	github.com/anthropics/anthropic-sdk-go/v2 v2.18.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.2
@@ -14,8 +14,8 @@ require (
 )
 
 require (
-	github.com/CodeClarityCE/utility-dbhelper v0.0.28-alpha // indirect
-	github.com/CodeClarityCE/utility-types v0.0.32-alpha // indirect
+	github.com/CodeClarityCE/utility-dbhelper v0.0.29-alpha // indirect
+	github.com/CodeClarityCE/utility-types v0.0.33-alpha // indirect
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/buger/jsonparser v1.1.2 // indirect
