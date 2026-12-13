@@ -1,0 +1,3 @@
+# The record download token test vector, signed with an all-0x11 test key and shared with the API's spec.
+4ba3f4500f491453111fa0404e54fd82ced9654c:internal/records/token_test.go:generic-api-key:19
+internal/records/token_test.go:generic-api-key:19
