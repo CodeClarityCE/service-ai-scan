@@ -1,6 +1,6 @@
 {
     "name": "ai-scan",
-    "version": "v0.0.1-alpha",
+    "version": "v0.0.2-alpha",
     "description": "AI scan service for CodeClarity (preview)",
     "image_name": "codeclarityce/service-ai-scan",
     "author": "CodeClarity Team",
